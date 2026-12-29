@@ -11,8 +11,11 @@ namespace ZoaReference.Features.Docs.Services;
 public partial class PdfSectionFinder(
     IWebHostEnvironment webHostEnvironment,
     IOptionsMonitor<AppSettings> appSettings,
+    ProcedureMatcher procedureMatcher,
     ILogger<PdfSectionFinder> logger)
 {
+    private const double MinHeadingSimilarity = 0.4;
+
     /// <summary>
     /// Find the 1-based page number for a section within the PDF at the given remote URL.
     /// Returns null if the section cannot be found or the PDF is unavailable.
@@ -25,8 +28,22 @@ public partial class PdfSectionFinder(
             return null;
         }
 
-        return FindPageFromBytes(pdfBytes, sectionQuery);
+        return FindSectionPage(pdfBytes, sectionQuery);
     }
+
+    /// <summary>
+    /// As <see cref="FindPageFromBytes"/>, then the bookmark most like the query, then the page
+    /// where the query's words stand closest together.
+    /// </summary>
+    private int? FindSectionPage(byte[] pdfBytes, string sectionQuery) =>
+        FindPageFromBytes(pdfBytes, sectionQuery)
+        ?? GetBookmarks(pdfBytes)
+            .Select(b => (b.PageNumber, Score: procedureMatcher.CalculateSimilarity(sectionQuery, b.Title)))
+            .Where(b => b.Score > MinHeadingSimilarity)
+            .OrderByDescending(b => b.Score)
+            .Select(b => (int?)b.PageNumber)
+            .FirstOrDefault()
+        ?? FindPageWithClosestWords(pdfBytes, sectionQuery);
 
     public int? FindPageFromBytes(byte[] pdfBytes, string sectionQuery)
     {
@@ -36,8 +53,7 @@ public partial class PdfSectionFinder(
 
     /// <summary>
     /// Find the 1-based page number where searchTerm appears within a section.
-    /// Falls back to just the section page if the search term isn't found.
-    /// Returns null if neither can be found.
+    /// Returns null if the section or the term cannot be found.
     /// </summary>
     public int? FindTextInSection(
         string documentUrl,
@@ -50,16 +66,10 @@ public partial class PdfSectionFinder(
             return null;
         }
 
-        var sectionPage = FindPageFromBookmarks(pdfBytes, sectionQuery)
-                          ?? FindPageFromText(pdfBytes, sectionQuery);
-
-        if (sectionPage is null)
-        {
-            return null;
-        }
-
-        var textPage = SearchTextFromPage(pdfBytes, sectionPage.Value, searchTerm);
-        return textPage ?? sectionPage;
+        var sectionPage = FindSectionPage(pdfBytes, sectionQuery);
+        return sectionPage is null
+            ? null
+            : SearchSection(pdfBytes, sectionPage.Value, sectionQuery, searchTerm);
     }
 
     private byte[]? LoadLocalPdf(string documentUrl)
@@ -89,45 +99,30 @@ public partial class PdfSectionFinder(
         }
     }
 
-    private int? FindPageFromBookmarks(byte[] pdfBytes, string sectionQuery)
+    private int? FindPageFromBookmarks(byte[] pdfBytes, string sectionQuery) =>
+        FindMatchingBookmark(GetBookmarks(pdfBytes), sectionQuery)?.PageNumber;
+
+    private List<DocumentBookmarkNode> GetBookmarks(byte[] pdfBytes)
     {
         try
         {
-            using var stream = new MemoryStream(pdfBytes);
-            using var document = PdfDocument.Open(stream);
-
-            if (!document.TryGetBookmarks(out var bookmarks))
-            {
-                return null;
-            }
-
-            var nodes = bookmarks.GetNodes().ToList();
-            if (nodes.Count == 0)
-            {
-                return null;
-            }
-
-            return FindMatchingBookmark(nodes, sectionQuery);
+            using var document = PdfDocument.Open(pdfBytes);
+            return document.TryGetBookmarks(out var bookmarks)
+                ? bookmarks.GetNodes().OfType<DocumentBookmarkNode>().ToList()
+                : [];
         }
         catch (Exception ex)
         {
             logger.LogDebug(ex, "Failed to extract bookmarks from PDF");
-            return null;
+            return [];
         }
     }
 
-    private static int? FindMatchingBookmark(
-        List<BookmarkNode> nodes,
+    private static DocumentBookmarkNode? FindMatchingBookmark(
+        List<DocumentBookmarkNode> docNodes,
         string query)
     {
         var queryUpper = query.ToUpperInvariant();
-        var docNodes = nodes.OfType<DocumentBookmarkNode>().ToList();
-
-        if (docNodes.Count == 0)
-        {
-            return null;
-        }
-
         // Check for section number pattern like "2-2" or "2.2"
         var sectionMatch = SectionNumberPattern().Match(query);
         if (sectionMatch.Success)
@@ -140,7 +135,7 @@ public partial class PdfSectionFinder(
             {
                 if (flexPattern.IsMatch(node.Title))
                 {
-                    return node.PageNumber;
+                    return node;
                 }
             }
         }
@@ -150,7 +145,7 @@ public partial class PdfSectionFinder(
         {
             if (node.Title.Contains(queryUpper, StringComparison.OrdinalIgnoreCase))
             {
-                return node.PageNumber;
+                return node;
             }
         }
 
@@ -163,7 +158,7 @@ public partial class PdfSectionFinder(
                 var titleUpper = node.Title.ToUpperInvariant();
                 if (queryWords.All(w => titleUpper.Contains(w, StringComparison.OrdinalIgnoreCase)))
                 {
-                    return node.PageNumber;
+                    return node;
                 }
             }
         }
@@ -213,20 +208,69 @@ public partial class PdfSectionFinder(
         return null;
     }
 
-    private int? SearchTextFromPage(byte[] pdfBytes, int startPage, string searchTerm)
+    private int? FindPageWithClosestWords(byte[] pdfBytes, string query)
     {
+        var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length < 2)
+        {
+            return null;
+        }
+
         try
         {
-            using var stream = new MemoryStream(pdfBytes);
-            using var document = PdfDocument.Open(stream);
+            using var document = PdfDocument.Open(pdfBytes);
+            return document.GetPages()
+                .Select(p => (p.Number, Span: SmallestSpan(p.Text, words)))
+                .Where(p => p.Span is not null)
+                .OrderBy(p => p.Span)
+                .Select(p => (int?)p.Number)
+                .FirstOrDefault();
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Failed to search PDF text for section words");
+            return null;
+        }
+    }
 
-            var searchUpper = searchTerm.ToUpperInvariant();
+    /// <summary>Length of text from the first word to the farthest of the others nearest to it, or null when one is missing.</summary>
+    private static int? SmallestSpan(string text, string[] words)
+    {
+        var positions = words
+            .Select(w => Regex.Matches(text, Regex.Escape(w), RegexOptions.IgnoreCase).Select(m => m.Index).ToList())
+            .ToList();
+        if (positions.Any(p => p.Count == 0))
+        {
+            return null;
+        }
 
-            for (var pageNum = startPage; pageNum <= document.NumberOfPages; pageNum++)
+        return positions[0].Min(first =>
+            positions.Skip(1).Max(others => others.Min(other => Math.Abs(other - first))));
+    }
+
+    /// <summary>Searches from the section's page up to the next heading of the same or a higher level.</summary>
+    private int? SearchSection(byte[] pdfBytes, int startPage, string sectionQuery, string searchTerm)
+    {
+        var bookmarks = GetBookmarks(pdfBytes);
+        var section = FindMatchingBookmark(bookmarks, sectionQuery);
+        var next = section is null
+            ? null
+            : bookmarks.Skip(bookmarks.IndexOf(section) + 1).FirstOrDefault(b => b.Level <= section.Level);
+
+        try
+        {
+            using var document = PdfDocument.Open(pdfBytes);
+            var endPage = next?.PageNumber ?? document.NumberOfPages;
+            for (var pageNum = startPage; pageNum <= endPage; pageNum++)
             {
-                var page = document.GetPage(pageNum);
-                var text = (page.Text ?? "").ToUpperInvariant();
-                if (text.Contains(searchUpper, StringComparison.Ordinal))
+                var text = document.GetPage(pageNum).Text;
+                if (next is not null && pageNum == endPage
+                    && text.IndexOf(next.Title, StringComparison.OrdinalIgnoreCase) is >= 0 and var headingStart)
+                {
+                    text = text[..headingStart];
+                }
+
+                if (text.Contains(searchTerm, StringComparison.OrdinalIgnoreCase))
                 {
                     return pageNum;
                 }

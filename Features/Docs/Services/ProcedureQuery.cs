@@ -98,8 +98,20 @@ public partial record ProcedureQuery(
                 sectionTerm);
         }
 
+        // A quoted "licke sfoe exit" means the same as the words unquoted: the sector's
+        // section, then its Exit or Entry Routes table.
+        if (sectionTerm is not null && searchTerm is null
+            && RouteTableSuffixRegex().Match(sectionTerm) is { Success: true } table)
+        {
+            sectionTerm = table.Groups[1].Value;
+            searchTerm = table.Groups[2].Value;
+        }
+
         return new ProcedureQuery(procedureTerm, sectionTerm, searchTerm);
     }
+
+    [GeneratedRegex(@"^(.+)\s+(exit|entry)$", RegexOptions.IgnoreCase)]
+    private static partial Regex RouteTableSuffixRegex();
 
     [GeneratedRegex(@"^\d+[-.]")]
     private static partial Regex SectionNumberRegex();

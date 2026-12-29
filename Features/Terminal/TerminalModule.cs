@@ -32,6 +32,10 @@ public class TerminalModule : IServiceConfigurator
         services.AddSingleton<ITerminalCommand, CloseCommand>();
         services.AddSingleton<ITerminalCommand, MetarCommand>();
         services.AddSingleton<ITerminalCommand, UsesCommand>();
+        services.AddSingleton<ITerminalCommand, DistanceCommand>();
+        services.AddSingleton<ITerminalCommand, VatsimRadarCommand>();
+
+        services.AddSingleton<PointResolver>();
 
         // CommandDispatcher is scoped (one per circuit)
         services.AddScoped<CommandDispatcher>();

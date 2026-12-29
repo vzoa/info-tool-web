@@ -89,5 +89,6 @@ public record ApproachConnection(
     string ApproachChartName,
     string ConnectingFix,
     FixRole FixType,
-    string? Runway
+    string? Runway,
+    string? FeederDestination
 );

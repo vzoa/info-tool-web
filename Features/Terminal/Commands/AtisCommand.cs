@@ -1,17 +1,18 @@
 using System.Text;
+using Microsoft.Extensions.Options;
 using ZoaReference.Features.DigitalAtis.Models;
 using ZoaReference.Features.DigitalAtis.Repositories;
 using ZoaReference.Features.Terminal.Services;
 
 namespace ZoaReference.Features.Terminal.Commands;
 
-public class AtisCommand(DigitalAtisRepository atisRepository) : ITerminalCommand
+public class AtisCommand(DigitalAtisRepository atisRepository, IOptionsMonitor<AppSettings> appSettings) : ITerminalCommand
 {
     public string Name => "atis";
     public string[] Aliases => [];
     public string Summary => "Display current ATIS information";
     public string Usage => "atis <airport>   — Show ATIS for a specific airport (e.g., atis SFO)\n" +
-                           "    atis --all/-a    — Show ATIS for all available airports\n" +
+                           "    atis --all/-a    — Show ATIS for all ZOA airports\n" +
                            "    atis all         — Same as --all";
 
     public Task<CommandResult> ExecuteAsync(CommandArgs args)
@@ -49,51 +50,39 @@ public class AtisCommand(DigitalAtisRepository atisRepository) : ITerminalComman
         }
 
         var sb = new StringBuilder();
-        var widths = new[] { 10, 8, 10, 52 };
-        sb.Append(TextFormatter.FormatTableHeader($"ATIS — {icaoId}", ["Type", "Info", "Altimeter", "Status"], widths));
-
-        AppendAtisRow(sb, record.Combined, widths);
-        AppendAtisRow(sb, record.Departure, widths);
-        AppendAtisRow(sb, record.Arrival, widths);
-
+        AppendAtis(sb, icaoId, record);
         return CommandResult.FromText(sb.ToString());
     }
 
     private CommandResult ShowAllAtis()
     {
-        var allAtis = atisRepository.GetAllAtis().ToList();
-        if (allAtis.Count == 0)
-        {
-            return new CommandResult(TextFormatter.FormatTableEmpty("ATIS", "No ATIS data available"));
-        }
-
         var sb = new StringBuilder();
-        var widths = new[] { 8, 10, 8, 10, 44 };
-        sb.Append(TextFormatter.FormatTableHeader("All ATIS", ["Airport", "Type", "Info", "Altimeter", "Weather"], widths));
-
-        foreach (var atis in allAtis.OrderBy(a => a.IcaoId))
+        foreach (var icaoId in appSettings.CurrentValue.ArtccAirports.AtisAirports)
         {
-            var type = atis.Type == Atis.AtisType.Combined ? "COMB" : atis.Type.ToString()[..3].ToUpperInvariant();
-            sb.AppendLine(TextFormatter.FormatTableRow(
-                [atis.IcaoId, type, atis.InfoLetter.ToString(), atis.Altimeter.ToString(), Truncate(atis.WeatherText, 42)],
-                widths));
+            if (atisRepository.TryGetAtisForId(icaoId, out var record))
+            {
+                AppendAtis(sb, icaoId, record);
+            }
+            else
+            {
+                sb.AppendLine(TextFormatter.Colorize($"  No ATIS available for {icaoId}", AnsiColor.Gray));
+            }
         }
-
         return CommandResult.FromText(sb.ToString());
     }
 
-    private static void AppendAtisRow(StringBuilder sb, Atis? atis, int[] widths)
+    private static void AppendAtis(StringBuilder sb, string icaoId, DigitalAtisRecord record)
     {
-        if (atis is null) return;
-
-        var type = atis.Type == Atis.AtisType.Combined ? "COMB" : atis.Type.ToString()[..3].ToUpperInvariant();
-        sb.AppendLine(TextFormatter.FormatTableRow(
-            [type, atis.InfoLetter.ToString(), atis.Altimeter.ToString(), Truncate(atis.StatusText, 50)],
-            widths));
+        foreach (var atis in new[] { record.Combined, record.Departure, record.Arrival }.OfType<Atis>())
+        {
+            var type = atis.Type == Atis.AtisType.Combined ? "" : $" {atis.Type}";
+            sb.AppendLine(TextFormatter.Colorize(
+                $"  {icaoId}{type} — INFO {atis.InfoLetter} {atis.IssueTime:HHmm}Z — A{atis.Altimeter:D4}", AnsiColor.Orange));
+            sb.Append(TextFormatter.Wrap(atis.WeatherText));
+            sb.Append(TextFormatter.Wrap(atis.StatusText));
+            sb.AppendLine();
+        }
     }
-
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex)
     {

@@ -1,315 +1,128 @@
 #!/usr/bin/env python3
-"""Compare CLI vs web terminal output for parity testing.
+"""Compare the web terminal with zoa-reference-cli on the same commands.
 
 Usage:
-    python compare_commands.py [--web-url URL] [--commands-file FILE]
+    uv run --no-project python docs/scripts/compare_commands.py [--cli PATH] [--web-url URL] [-c CMD ...]
 
 Requirements:
-    - The CLI repo must exist at ../../../zoa-reference-cli (relative to this script)
-      with a .venv installed: cd zoa-reference-cli && python -m venv .venv && .venv/bin/pip install -e .
-    - The web app must be running locally (default: http://localhost:5000)
+    - A checkout of zoa-reference-cli and uv on PATH.
+    - The web app running in Development, since the terminal API is off otherwise.
 
-The script runs each test command through both the CLI and the web terminal API,
-strips ANSI codes, and shows a side-by-side diff of the outputs.
+The two tools lay their answers out differently on purpose, so this compares facts, not
+text: every fix, altitude, distance, procedure or chart name listed in CASES must appear
+in both outputs. Facts must hold across AIRAC cycles; update them when a procedure is
+renumbered. `--show` prints both outputs side by side for reading.
 """
 
 import argparse
-import difflib
 import json
+import os
 import re
 import subprocess
 import sys
-import textwrap
 import urllib.request
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
+DEFAULT_CLI = Path("X:/dev/zoa-reference-cli")
+DEFAULT_WEB_URL = "http://localhost:5063"
 
-SCRIPT_DIR = Path(__file__).parent
-CLI_ROOT = SCRIPT_DIR.parents[3] / "zoa-reference-cli"
-CLI_VENV = CLI_ROOT / ".venv" / "bin" / "zoa"
+# command -> facts both outputs must contain
+CASES: dict[str, list[str]] = {
+    "descent 100 020": ["25.2 nm"],
+    "descent 100 12.5": ["12.5 nm", "6,025 ft"],
+    "descent 080 040": ["12.6 nm"],
+    "descent TUDOR KSMF": ["17.5 nm", "5,558 ft"],
+    "distance KSMF SUU": ["31.7", "211.8°", "SSW"],
+    "bearing OAK FMG": ["162.0", "47.2°", "NE"],
+    "airway V334": ["SAC (SACRAMENTO)", "VISTO", "SUNOL", "6 fixes"],
+    "airway V108": ["3 segments", "no airway between CROIT and OAKEY"],
+    "airway V112": ["25 fixes"],
+    "mea V112": ["U.S. border", "11,000"],
+    "airway SUNOL": ["V301", "V334", "ALTAM..[SUNOL]..SJC (SAN JOSE)"],
+    "navaid FMG": ["MUSTANG", "VORTAC", "39.5313, -119.6561"],
+    "approaches RNO SCOLA1": ["KLOCK", "ILS Z OR LOC Z RWY 17R", "RNAV (RNP) Y RWY 17L"],
+    "approaches RNO FMG": ["APIME", "ROXJO", "RNAV (RNP) W RWY 35L"],
+    "approaches SFO SERFR9": ["EDDYY", "GLS RWY 28L"],
+    "cifp RNO SCOLA1": ["KENNO--->RUSME--->GRAFT", "FL280-FL240", "13000-12000", "280K-"],
+    "cifp SFO LEGGS.BDEGA4": ["LEGGS--->PYLLE", "FL230-FL190", "RWY 01R/28L/28R"],
+    "cifp OAK ILS28R": ["MYSHN--->CYMBL--->NAGVY", "9000-7000", "GROVE--->URZAF"],
+    "uses KLOCK": ["SCOLA1", "I17RZ", "L17RZ"],
+    "list OAK STAR": ["PANOCHE", "EMZOH"],
+    "list SMF APP TENCO": ["ILS OR LOC RWY 17L", "RNAV (RNP) Z RWY 17R"],
+    "list OAK DP PORTE": ["CNDEL"],
+    "chart --link RNO FMG1": ["00346MUSTANG.PDF"],
+    "metar KSFO": ["KSFO", "Flight Category", "Altimeter"],
+    "position 125.35": ["3G", "OAK_G_APP", "BAY_G_APP"],
+    "airline UAL": ["UNITED", "UNITED STATES"],
+    "airport KSFO": ["San Francisco Intl"],
+    "aircraft B738": ["BOEING 737-800", "III"],
+    "scratchpad OAK": ["G8L", "Visual Approach to Runway 28L"],
+    'sop SJC "IFR Departures" SJCE': ["San Jose ATCT SOP", "6"],
+    "OAK sop 2-2": ["Oakland ATCT SOP", "5"],
+    "sop --list": ["Oakland Center SOP", "NORCAL TRACON SOP"],
+}
 
-DEFAULT_WEB_URL = "http://localhost:5000"
-
-# Commands to compare.  Add/remove as needed.
-# Format: plain command string, same as you'd type in the terminal.
-# See docs/plans/terminal-cli-parity-v2.md for the full test rationale.
-TEST_COMMANDS = [
-    # --- airway / aw ---
-    "airway V25",           # basic lookup
-    "airway J80",           # jet airway
-    "airway T217",          # T-route
-    "airway V25 SJC MOD",   # with highlights
-    "airway SUNOL",         # reverse fix lookup (SUNOL is a fix, not an airway)
-    "airway OAK",           # reverse fix lookup (navaid)
-    "airway OAKLAND",       # reverse fix lookup (navaid with name)
-    "airway INVALID999",    # not found
-
-    # --- mea ---
-    "mea SJC MOD",          # basic
-    "mea SJC MOD --a 50",   # with altitude (long form)
-    "mea SJC MOD -a 50",    # with altitude (short form — currently broken in web)
-    "mea FMG MZB",          # different fix pair
-    "mea SUNOL MZB --a 80", # altitude check
-
-    # --- navaid / nav ---
-    "navaid SJC",
-    "navaid MZB",
-    "navaid VORTAC",
-    "navaid oakland",
-    "navaid DME",
-
-    # --- airport / ap ---
-    "airport KSFO",
-    "airport SFO",
-    "airport san francisco",
-    "airport KOAK",
-
-    # --- airports ---
-    "airports",
-
-    # --- aircraft / ac ---
-    "aircraft B738",
-    "aircraft A320",
-    "aircraft boeing",
-    "aircraft cessna 172",
-
-    # --- airline / al ---
-    "airline UAL",
-    "airline united",
-    "airline DAL",
-
-    # --- route / rt ---
-    "route KSFO KLAX",
-    "route SFO LAX",
-    "route OAK LAS",
-    "route OAK LAS -a",
-    "route OAK LAS -n 3",
-    "route KSFO KJFK",
-
-    # --- descent / desc ---
-    "descent 350 100",      # altitude → distance
-    "descent 350 25",       # altitude → target altitude
-    "descent SJC MOD",      # fix-to-fix
-
-    # --- approaches / apps ---
-    "approaches OAK OAKES3",
-    "approaches RNO SCOLA1",
-    "approaches RNO SCOLA1 17",
-    "approaches SFO BDEGA4 28L",
-
-    # --- atis ---
-    "atis SFO",
-    "atis OAK",
-    "atis --all",
-    "atis all",
-
-    # --- chart / charts ---
-    "chart OAK ILS 28L",
-    "chart OAK CNDEL5",
-    "chart SFO DYAMD5",
-
-    # --- list / ls ---
-    "list OAK",
-    "list SFO DP",
-    "list SFO STAR",
-    "list OAK IAP",
-    "list OAK IAP ILS",
-
-    # --- cifp ---
-    "cifp KSFO ILS28R",
-    "cifp OAK CNDEL5",
-    "cifp RNO SCOLA1",
-
-    # --- metar ---
-    "metar KSFO",
-    "metar SFO OAK SJC",
-    "metar KRNO",
-
-    # --- position / pos ---
-    "position NorCal",
-    "position TWR",
-    "position OAK",
-
-    # --- scratchpad / scratch ---
-    "scratchpad SFO",
-    "scratchpad --list",
-
-    # --- sop / proc ---
-    "sop",
-    "sop OAK",
-    "sop IFR",
-
-    # --- help ---
-    "help",
-    "help airway",
-    "help mea",
-]
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mK]")
-# VT100 terminal title sequences: ESC]0;...(BEL or ESC\) or the raw ]0;... form
-TITLE_RE = re.compile(r"(\x1b\]|\])\d+;[^\x07\x1b]*(\x07|\x1b\\)?")
-# CLI noise lines to drop
-NOISE_RE = re.compile(
-    r"^(Downloading |NASR data cached|CIFP data cached|Searching routes|"
-    r"Analyzing (MEA|STAR|CIFP)|Finding approaches|"
-    r"Searching (airports|aircraft|airlines|positions|IAP|DP|STAR)( charts)?[: ]|"
-    r"Fetching (ATIS|charts|DP |STAR |IAP |available|scratchpads)|"
-    r"Available (charts|facilities)|DP charts|STAR charts|IAP charts|"
-    r"Charts containing|Looking up[: ]|Opening chart:|"
-    r"Looking up procedure:|Chart has \d+ page)"
-)
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
-def strip_ansi(text: str) -> str:
-    text = TITLE_RE.sub("", text)
-    return ANSI_RE.sub("", text)
-
-
-def normalize(text: str) -> list[str]:
-    """Strip ANSI/title escapes, drop noise lines, remove blank lines and trailing whitespace."""
-    text = strip_ansi(text)
-    lines = text.splitlines()
-    lines = [l.rstrip() for l in lines]
-    # Remove timing lines e.g. "(123ms)"
-    lines = [l for l in lines if not re.match(r"^\s*\(\d+ms\)\s*$", l)]
-    # Remove CLI-only progress/noise lines
-    lines = [l for l in lines if not NOISE_RE.match(l.strip())]
-    # Drop blank lines to make structural diffs cleaner
-    lines = [l for l in lines if l.strip()]
-    return lines
-
-
-def run_cli(command: str) -> str:
-    """Run the CLI command and return stdout."""
-    if not CLI_VENV.exists():
-        return f"[CLI not available: {CLI_VENV} not found]"
-    try:
-        result = subprocess.run(
-            [str(CLI_VENV)] + command.split(),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        return result.stdout + result.stderr
-    except subprocess.TimeoutExpired:
-        return "[CLI timed out]"
-    except Exception as e:
-        return f"[CLI error: {e}]"
+def run_cli(commands: list[str], cli_root: Path) -> dict[str, str]:
+    """Run every command through the CLI in one process."""
+    runner = Path(__file__).with_name("cli_runner.py")
+    result = subprocess.run(
+        ["uv", "run", "--frozen", "--project", str(cli_root), "python", str(runner)],
+        input=json.dumps(commands),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1"},
+    )
+    if result.returncode != 0:
+        sys.exit(f"The CLI run failed:\n{result.stderr}")
+    return json.loads(result.stdout)
 
 
 def run_web(command: str, web_url: str) -> str:
-    """Call the web terminal API and return the plain-text output."""
-    url = f"{web_url.rstrip('/')}/api/v1/terminal/run"
-    payload = json.dumps({"command": command}).encode()
-    req = urllib.request.Request(
-        url,
-        data=payload,
+    """Run one command through the web app's development-only terminal API."""
+    request = urllib.request.Request(
+        f"{web_url.rstrip('/')}/api/v1/terminal/run",
+        data=json.dumps({"command": command}).encode(),
         headers={"Content-Type": "application/json"},
-        method="POST",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = json.loads(resp.read())
-            return body.get("output", "")
-    except Exception as e:
-        return f"[Web error: {e}]"
-
-
-def print_diff(command: str, cli_out: str, web_out: str) -> bool:
-    """Print a unified diff between CLI and web output. Returns True if they differ."""
-    cli_lines = normalize(cli_out)
-    web_lines = normalize(web_out)
-
-    diff = list(
-        difflib.unified_diff(
-            cli_lines,
-            web_lines,
-            fromfile="CLI",
-            tofile="Web",
-            lineterm="",
-        )
-    )
-
-    if not diff:
-        print(f"  ✓  {command}")
-        return False
-
-    print(f"\n{'='*70}")
-    print(f"  DIFF  {command}")
-    print(f"{'='*70}")
-    for line in diff:
-        if line.startswith("+"):
-            print(f"\033[32m{line}\033[0m")
-        elif line.startswith("-"):
-            print(f"\033[31m{line}\033[0m")
-        elif line.startswith("@"):
-            print(f"\033[36m{line}\033[0m")
-        else:
-            print(line)
-    return True
-
-
-def print_side_by_side(command: str, cli_out: str, web_out: str) -> None:
-    """Print CLI and web output side-by-side."""
-    cli_lines = normalize(cli_out)
-    web_lines = normalize(web_out)
-    col_w = 50
-    print(f"\n{'='*102}")
-    print(f"  {command}")
-    print(f"{'CLI':<{col_w}}  {'WEB':<{col_w}}")
-    print(f"{'-'*col_w}  {'-'*col_w}")
-    for i in range(max(len(cli_lines), len(web_lines))):
-        cl = cli_lines[i] if i < len(cli_lines) else ""
-        wl = web_lines[i] if i < len(web_lines) else ""
-        print(f"{cl[:col_w]:<{col_w}}  {wl[:col_w]:<{col_w}}")
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
+    with urllib.request.urlopen(request, timeout=120) as response:
+        return json.loads(response.read())["output"]
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--web-url", default=DEFAULT_WEB_URL, help="Web app base URL")
-    parser.add_argument("--side-by-side", "-s", action="store_true", help="Show side-by-side instead of diff")
-    parser.add_argument("--commands", "-c", nargs="+", metavar="CMD",
-                        help="Run specific commands instead of the default test set")
+    parser.add_argument("--cli", type=Path, default=DEFAULT_CLI, help="zoa-reference-cli checkout")
+    parser.add_argument("--web-url", default=DEFAULT_WEB_URL, help="web app base URL")
+    parser.add_argument("--commands", "-c", nargs="+", metavar="CMD", help="run only these commands")
+    parser.add_argument("--show", action="store_true", help="print both outputs")
     args = parser.parse_args()
 
-    commands = args.commands if args.commands else TEST_COMMANDS
-    web_url = args.web_url
+    commands = args.commands or list(CASES)
+    cli_outputs = run_cli(commands, args.cli)
+    failures = 0
+    for command in commands:
+        outputs = {
+            "CLI": ANSI_RE.sub("", cli_outputs[command]),
+            "Web": run_web(command, args.web_url),
+        }
+        missing = [
+            f"{tool} lacks {fact!r}"
+            for tool, output in outputs.items()
+            for fact in CASES.get(command, [])
+            if fact not in output
+        ]
+        failures += bool(missing)
+        print(f"{'FAIL' if missing else 'ok  '}  {command}" + "".join(f"\n        {m}" for m in missing))
+        if args.show:
+            for tool, output in outputs.items():
+                print(f"--- {tool}\n{output.strip()}\n")
 
-    print(f"CLI: {CLI_VENV}")
-    print(f"Web: {web_url}/api/v1/terminal/run")
-    print(f"Commands: {len(commands)}\n")
-
-    diffs = 0
-    for cmd in commands:
-        cli_out = run_cli(cmd)
-        web_out = run_web(cmd, web_url)
-
-        if args.side_by_side:
-            print_side_by_side(cmd, cli_out, web_out)
-        else:
-            had_diff = print_diff(cmd, cli_out, web_out)
-            if had_diff:
-                diffs += 1
-
-    if not args.side_by_side:
-        print(f"\n{'='*70}")
-        if diffs == 0:
-            print("All commands match!")
-        else:
-            print(f"{diffs}/{len(commands)} commands have differences.")
-        sys.exit(1 if diffs > 0 else 0)
+    print(f"\n{len(commands) - failures} of {len(commands)} commands agree")
+    sys.exit(1 if failures else 0)
 
 
 if __name__ == "__main__":

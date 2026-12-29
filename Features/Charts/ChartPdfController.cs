@@ -12,14 +12,21 @@ public class ChartPdfController(
     /// <summary>
     /// Returns a processed PDF for the given airport chart: pages are rotation-corrected and
     /// merged into a single file. Falls back to a redirect to the raw FAA PDF if processing fails.
-    /// Supports ETag-based caching for efficient revalidation.
+    /// Supports ETag-based caching for efficient revalidation. `rotate` (0, 90, 180 or 270)
+    /// replaces the detected rotation.
     /// </summary>
     [HttpGet("{airportId}/{chartName}")]
     public async Task<IActionResult> GetProcessedPdf(
         string airportId,
         string chartName,
+        [FromQuery] int? rotate,
         CancellationToken ct)
     {
+        if (rotate is not (null or 0 or 90 or 180 or 270))
+        {
+            return BadRequest("rotate must be 0, 90, 180 or 270.");
+        }
+
         var decodedChartName = Uri.UnescapeDataString(chartName);
         var charts = await chartService.GetChartsForId(airportId, ct);
         var chart = charts.FirstOrDefault(
@@ -31,7 +38,7 @@ public class ChartPdfController(
         }
 
         var processed = await pdfProcessingService
-            .GetProcessedPdf(chart, ct);
+            .GetProcessedPdf(chart, rotate, ct);
 
         if (processed is null)
         {

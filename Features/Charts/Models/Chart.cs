@@ -19,7 +19,8 @@ public class Chart
             FaaIdent = chartDto.FaaIdent,
             IcaoIdent = chartDto.IcaoIdent,
             ChartSeq = chartDto.ChartSeq,
-            ChartCode = chartDto.ChartCode,
+            // The FAA renamed the arrival chart code from "STAR" to "STR".
+            ChartCode = chartDto.ChartCode == "STR" ? "STAR" : chartDto.ChartCode,
             ChartName = string.IsNullOrEmpty(name) ? chartDto.ChartName : name,
             Pages = new List<ChartPage>
             {

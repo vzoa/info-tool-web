@@ -55,7 +55,9 @@ Each feature lives in `Features/<Name>/` and is self-contained with its own serv
 
 ### Terminal Command System
 
-The Terminal feature (`Features/Terminal/`) implements a CLI-style interface in the browser. Commands implement `ITerminalCommand` and are auto-registered via DI. `CommandDispatcher` routes input to commands by name/alias, with implicit chart lookup as fallback for unknown commands. To add a new terminal command: create a class implementing `ITerminalCommand` in `Features/Terminal/Commands/` and register it in `TerminalModule.cs`.
+The Terminal feature (`Features/Terminal/`) implements a CLI-style interface in the browser. Commands implement `ITerminalCommand` and are auto-registered via DI. `CommandDispatcher` routes input to commands by name/alias, with implicit chart lookup as fallback for unknown commands. To add a new terminal command: create a class implementing `ITerminalCommand` in `Features/Terminal/Commands/` and register it in `TerminalModule.cs`. An option that takes a value (`-n 10`) must be named in the command's `ValueOptions`; every other option is a switch.
+
+The commands mirror [zoa-reference-cli](https://github.com/leftos/zoa-reference-cli). `docs/plans/terminal-cli-parity-v2.md` lists the deliberate differences and how to check parity with `docs/scripts/compare_commands.py`.
 
 ### Key Conventions
 

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -137,10 +136,8 @@ public class MetarCommand(IHttpClientFactory httpClientFactory) : ITerminalComma
             if (lowestLayer is not null)
             {
                 sb.AppendLine($"  Lowest Layer:    {lowestLayer}");
+                sb.AppendLine($"  Ceiling:         {ceiling ?? "Unlimited"}");
             }
-            sb.AppendLine(ceiling is not null
-                ? $"  Ceiling:         {ceiling}"
-                : "  Ceiling:         Unlimited");
         }
 
         // Temperature / Dewpoint
@@ -187,8 +184,12 @@ public class MetarCommand(IHttpClientFactory httpClientFactory) : ITerminalComma
         var client = httpClientFactory.CreateClient();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("zoa-reference-web/1.0");
         var url = $"{MetarApiUrl}?ids={ids}&format=json";
-        var result = await client.GetFromJsonAsync<List<MetarObservation>>(url);
-        return result ?? [];
+        using var response = await client.GetAsync(url);
+        response.EnsureSuccessStatusCode();
+
+        // An unknown station gets an empty 204 response, not an empty list.
+        var body = await response.Content.ReadAsStringAsync();
+        return string.IsNullOrWhiteSpace(body) ? [] : JsonSerializer.Deserialize<List<MetarObservation>>(body, JsonSerializerOptions.Web) ?? [];
     }
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex) => [];

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
+using ZoaReference.Common;
 using ZoaReference.Features.Nasr.Models;
 
 namespace ZoaReference.Features.Nasr.Services;
@@ -17,17 +18,38 @@ public partial class NasrDataService(
 
     private static readonly string[] VorFamilyTypes = ["VOR", "VOR/DME", "VORTAC"];
 
+    // Oakland VOR: navaids that share an identifier or a name are ranked by distance from it.
+    private const double HomeLatitude = 37.7259;
+    private const double HomeLongitude = -122.2236;
+
+    /// <summary>
+    /// Finds navaids by exact identifier, else exact name, else part of either, else type,
+    /// nearest to Oakland first. The first kind of match that finds anything wins, so
+    /// <c>SFO</c> does not also list ABBOTSFORD.
+    /// </summary>
     public async Task<IReadOnlyList<NavaidInfo>> SearchNavaids(string query, CancellationToken ct = default)
     {
         var navaids = await GetNavaids(ct);
-        var q = query.ToUpperInvariant();
-        return navaids
-            .Where(n =>
-                n.Id.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                n.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                n.Type.Contains(q, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        var q = query.Trim();
+        Func<NavaidInfo, bool>[] matchers =
+        [
+            n => n.Id.Equals(q, StringComparison.OrdinalIgnoreCase),
+            n => n.Name.Equals(q, StringComparison.OrdinalIgnoreCase),
+            n => n.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
+                 || n.Name.Contains(q, StringComparison.OrdinalIgnoreCase),
+            n => n.Type.Contains(q, StringComparison.OrdinalIgnoreCase),
+        ];
+
+        return matchers
+            .Select(matches => NearestFirst(navaids.Where(matches)).ToList())
+            .FirstOrDefault(found => found.Count > 0) ?? [];
     }
+
+    /// <summary>Test signals (VOT) go last: they share an identifier with the airport's real navaid.</summary>
+    private static IEnumerable<NavaidInfo> NearestFirst(IEnumerable<NavaidInfo> navaids) =>
+        navaids
+            .OrderBy(n => n.Type == "VOT")
+            .ThenBy(n => GeoMath.DistanceNm(HomeLatitude, HomeLongitude, n.Latitude, n.Longitude));
 
     public async Task<IReadOnlyList<NavaidInfo>> SearchVors(string query, CancellationToken ct = default)
     {
@@ -71,7 +93,22 @@ public partial class NasrDataService(
     public async Task<NavaidInfo?> GetNavaidById(string id, CancellationToken ct = default)
     {
         var navaids = await GetNavaids(ct);
-        return navaids.FirstOrDefault(n => n.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        return NearestFirst(navaids.Where(n => n.Id.Equals(id, StringComparison.OrdinalIgnoreCase))).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Identifiers of every navaid with a name, since several can share one (CONCORD is both
+    /// CCR and CON). A name typed without its spaces (<c>BIGSUR</c>) matches too.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetNavaidIdsByName(string name, CancellationToken ct = default)
+    {
+        var navaids = await GetNavaids(ct);
+        var compactName = name.Replace(" ", "");
+        return navaids
+            .Where(n => n.Name.Replace(" ", "").Equals(compactName, StringComparison.OrdinalIgnoreCase))
+            .Select(n => n.Id)
+            .Distinct()
+            .ToList();
     }
 
     /// <summary>
@@ -85,66 +122,26 @@ public partial class NasrDataService(
     /// <item><c>FMG1</c> → <c>MUSTANG1</c> (identifier + single digit)</item>
     /// <item><c>FMG FIVE</c> → <c>MUSTANG FIVE</c> (identifier + trailing words)</item>
     /// </list>
-    /// When the leading token is not a known navaid identifier, the input is returned unchanged.
-    /// Only the first word of the navaid's station name is used (e.g. "MUSTANG" from "MUSTANG VORTAC").
+    /// A lone identifier (<c>FMG</c> → <c>MUSTANG</c>) is rewritten too. When the leading token
+    /// is not a known navaid identifier, the input is returned unchanged.
     /// </remarks>
     public async Task<string> ResolveNavaidAlias(string input, CancellationToken ct = default)
     {
         var trimmed = input.Trim();
-        if (trimmed.Length == 0)
+
+        // "FMG1", "FMG FIVE" or "FMG": an identifier, then a digit, words or nothing.
+        var match = LeadingIdentRegex().Match(trimmed);
+        if (!match.Success)
         {
             return input;
         }
 
-        // Pattern 1: single token ending in one digit, e.g. "FMG1"
-        var match1 = IdentWithDigitRegex().Match(trimmed);
-        if (match1.Success)
-        {
-            var ident = match1.Groups[1].Value;
-            var digit = match1.Groups[2].Value;
-            var firstWord = await GetNavaidFirstWord(ident, ct);
-            if (firstWord is not null)
-            {
-                return $"{firstWord}{digit}";
-            }
-            return input;
-        }
-
-        // Pattern 2: first token is a navaid identifier, followed by one or more words
-        var spaceIdx = trimmed.IndexOf(' ');
-        if (spaceIdx > 0)
-        {
-            var ident = trimmed[..spaceIdx];
-            var rest = trimmed[(spaceIdx + 1)..];
-            if (IdentOnlyRegex().IsMatch(ident))
-            {
-                var firstWord = await GetNavaidFirstWord(ident, ct);
-                if (firstWord is not null)
-                {
-                    return $"{firstWord} {rest}";
-                }
-            }
-        }
-
-        return input;
+        var navaid = await GetNavaidById(match.Groups[1].Value, ct);
+        return string.IsNullOrWhiteSpace(navaid?.Name) ? input : navaid.Name + match.Groups[2].Value;
     }
 
-    private async Task<string?> GetNavaidFirstWord(string ident, CancellationToken ct)
-    {
-        var navaid = await GetNavaidById(ident, ct);
-        if (navaid is null || string.IsNullOrWhiteSpace(navaid.Name))
-        {
-            return null;
-        }
-        var spaceIdx = navaid.Name.IndexOf(' ');
-        return spaceIdx < 0 ? navaid.Name : navaid.Name[..spaceIdx];
-    }
-
-    [GeneratedRegex(@"^([A-Z]+)(\d)$")]
-    private static partial Regex IdentWithDigitRegex();
-
-    [GeneratedRegex(@"^[A-Z]+$")]
-    private static partial Regex IdentOnlyRegex();
+    [GeneratedRegex(@"^([A-Z]+)(\d|\s.+|)$")]
+    private static partial Regex LeadingIdentRegex();
 
     /// <summary>
     /// Finds a navaid whose station name starts with the given word (as stored in NASR AWY records).
@@ -167,27 +164,6 @@ public partial class NasrDataService(
         return candidates
             .OrderBy(n => Math.Pow(n.Latitude - lat, 2) + Math.Pow(n.Longitude - lon, 2))
             .First();
-    }
-
-    public async Task<(double Lat, double Lon)?> GetWaypointCoordinates(string identifier, CancellationToken ct = default)
-    {
-        // Check navaids first
-        var navaids = await GetNavaids(ct);
-        var navaid = navaids.FirstOrDefault(n => n.Id.Equals(identifier, StringComparison.OrdinalIgnoreCase));
-        if (navaid is not null)
-        {
-            return (navaid.Latitude, navaid.Longitude);
-        }
-
-        // Check airway fixes
-        var fixes = await GetAllAirwayFixes(ct);
-        var fix = fixes.FirstOrDefault(f => f.FixId.Equals(identifier, StringComparison.OrdinalIgnoreCase));
-        if (fix is not null)
-        {
-            return (fix.Latitude, fix.Longitude);
-        }
-
-        return null;
     }
 
     public async Task FetchAndCacheData(CancellationToken ct = default)

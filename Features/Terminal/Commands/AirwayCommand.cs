@@ -1,12 +1,13 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using ZoaReference.Features.Charts.Services;
 using ZoaReference.Features.Nasr.Models;
 using ZoaReference.Features.Nasr.Services;
 using ZoaReference.Features.Terminal.Services;
 
 namespace ZoaReference.Features.Terminal.Commands;
 
-public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
+public class AirwayCommand(NasrDataService nasrDataService, CifpService cifpService) : ITerminalCommand
 {
     public string Name => "airway";
     public string[] Aliases => ["aw"];
@@ -23,16 +24,19 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
         if (args.Positional.Length < 1)
             return CommandResult.FromError("Usage: airway <id> [highlights...]");
 
-        var query = args.Positional[0].ToUpperInvariant();
+        // Dots separate route elements, so "V25.OAK" means "V25 OAK".
+        var words = args.Positional
+            .SelectMany(p => p.ToUpperInvariant().Split('.', StringSplitOptions.RemoveEmptyEntries))
+            .ToList();
+        if (words.Count == 0)
+            return CommandResult.FromError("Usage: airway <id> [highlights...]");
+
+        var query = words[0];
 
         if (!AirwayPattern.IsMatch(query))
             return await ExecuteFixLookupAsync(query);
 
-        var highlights = args.Positional.Length > 1
-            ? args.Positional[1..].Select(h => h.ToUpperInvariant()).ToHashSet()
-            : [];
-
-        return await ExecuteAirwayLookupAsync(query, highlights);
+        return await ExecuteAirwayLookupAsync(query, words.Skip(1).ToHashSet());
     }
 
     // -------------------------------------------------------------------------
@@ -42,6 +46,7 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
     private async Task<CommandResult> ExecuteAirwayLookupAsync(string airwayId, HashSet<string> highlights)
     {
         var fixes = (await nasrDataService.GetAirwayFixes(airwayId))
+            .Where(f => !f.IsBorder)
             .OrderBy(f => f.Sequence)
             .ToList();
 
@@ -51,15 +56,26 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
         var (direction, shouldReverse) = ComputeDirection(fixes);
         if (shouldReverse) fixes.Reverse();
 
+        var segmentEnds = await cifpService.GetAirwaySegmentEnds(airwayId);
+        var gapCount = Enumerable.Range(1, fixes.Count - 1).Count(i => IsGap(fixes[i - 1], fixes[i], segmentEnds));
+
         var dirStr = direction is not null ? $" ({direction})" : "";
+        var segmentStr = gapCount > 0 ? $" in {gapCount + 1} segments" : "";
         var sb = new StringBuilder();
         var widths = new[] { 6, 24, 26 };
         sb.Append(TextFormatter.FormatTableHeader(
-            $"Airway {airwayId}{dirStr} — {fixes.Count} fixes",
+            $"Airway {airwayId}{dirStr} — {fixes.Count} fixes{segmentStr}",
             ["Seq", "Fix", "Coordinates"], widths));
 
-        foreach (var fix in fixes)
+        for (var i = 0; i < fixes.Count; i++)
         {
+            var fix = fixes[i];
+            if (i > 0 && IsGap(fixes[i - 1], fix, segmentEnds))
+            {
+                sb.AppendLine(TextFormatter.Colorize(
+                    $"        (no airway between {fixes[i - 1].FixId} and {fix.FixId})", AnsiColor.Gray));
+            }
+
             var navaid = await nasrDataService.GetNavaidById(fix.FixId)
                          ?? await nasrDataService.GetNavaidByStationName(fix.FixId, fix.Latitude, fix.Longitude);
             // If resolved via station name, show short VOR ID (e.g. "EAT (WENATCHEE)" instead of "WENATCHEE")
@@ -96,8 +112,8 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
         var restrictions = await nasrDataService.GetAirwayRestrictions(airwayId);
         if (restrictions.Count > 0)
         {
-            // Restrictions are keyed by the sequence of the fix ending the
-            // segment; label each row with the adjacent display-order fixes.
+            // Restrictions are keyed by the lower-sequence fix of the segment,
+            // whichever way the airway is shown.
             var bySeq = restrictions
                 .GroupBy(r => r.Sequence)
                 .ToDictionary(g => g.Key, g => g.First());
@@ -106,7 +122,8 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
             {
                 var from = fixes[i - 1];
                 var to = fixes[i];
-                if (!bySeq.TryGetValue(Math.Max(from.Sequence, to.Sequence), out var r)) continue;
+                if (IsGap(from, to, segmentEnds)) continue;
+                if (!bySeq.TryGetValue(Math.Min(from.Sequence, to.Sequence), out var r)) continue;
                 if (r.Mea is null && r.Moca is null) continue;
                 rows.Add([
                     from.FixId, to.FixId,
@@ -171,6 +188,7 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
         foreach (var airwayId in sorted)
         {
             var fixes = (await nasrDataService.GetAirwayFixes(airwayId))
+                .Where(f => !f.IsBorder)
                 .OrderBy(f => f.Sequence)
                 .ToList();
 
@@ -182,8 +200,15 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
             var idx = names.IndexOf(effectiveFixId.ToUpperInvariant());
             if (idx < 0) continue;
 
-            var start = Math.Max(0, idx - 2);
-            var end = Math.Min(names.Count, idx + 3);
+            // Neighbours come from the fix's own segment only.
+            var segmentEnds = await cifpService.GetAirwaySegmentEnds(airwayId);
+            var segmentStart = idx;
+            while (segmentStart > 0 && !IsGap(fixes[segmentStart - 1], fixes[segmentStart], segmentEnds)) segmentStart--;
+            var segmentEnd = idx + 1;
+            while (segmentEnd < fixes.Count && !IsGap(fixes[segmentEnd - 1], fixes[segmentEnd], segmentEnds)) segmentEnd++;
+
+            var start = Math.Max(segmentStart, idx - 2);
+            var end = Math.Min(segmentEnd, idx + 3);
             var snippetParts = new List<string>();
 
             for (var i = start; i < end; i++)
@@ -211,8 +236,8 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
                 snippetParts.Add(label);
             }
 
-            var prefix = start > 0 ? ".." : "";
-            var suffix = end < names.Count ? ".." : "";
+            var prefix = start > segmentStart ? ".." : "";
+            var suffix = end < segmentEnd ? ".." : "";
             var snippet = prefix + string.Join("..", snippetParts) + suffix;
 
             sb.AppendLine($"  {airwayId,-6}{dirStr,-14} {fixes.Count,2} fixes   {snippet}");
@@ -224,6 +249,13 @@ public class AirwayCommand(NasrDataService nasrDataService) : ITerminalCommand
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether the airway stops between two neighbouring fixes and resumes elsewhere. CIFP
+    /// marks the fix with the lower sequence, whichever way the list is shown.
+    /// </summary>
+    private static bool IsGap(AirwayFix a, AirwayFix b, IReadOnlySet<string> segmentEnds) =>
+        segmentEnds.Contains((a.Sequence < b.Sequence ? a : b).FixId);
 
     private static (string? direction, bool shouldReverse) ComputeDirection(IReadOnlyList<AirwayFix> fixes)
     {

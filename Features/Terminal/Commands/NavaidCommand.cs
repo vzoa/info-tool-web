@@ -22,14 +22,14 @@ public class NavaidCommand(NasrDataService nasrDataService) : ITerminalCommand
             return CommandResult.FromError("Usage: navaid <query>");
         }
 
-        // Multiple positional args → treat each as its own lookup (matches the CLI),
-        // e.g. `navaid SFO OAK RNO`. A multi-word name still works with quotes.
-        if (args.Positional.Length > 1)
+        // Several words are one navaid's name ("BIG SUR") if there is such a navaid, else a
+        // lookup each: `navaid SFO OAK RNO`.
+        var query = string.Join(" ", args.Positional);
+        if (args.Positional.Length > 1 && (await nasrDataService.GetNavaidIdsByName(query)).Count == 0)
         {
             return await LookupMultiple(args.Positional);
         }
 
-        var query = args.Positional[0];
         var results = await nasrDataService.SearchNavaids(query);
 
         if (results.Count == 0)
@@ -84,15 +84,16 @@ public class NavaidCommand(NasrDataService nasrDataService) : ITerminalCommand
     {
         var displayed = results.Take(30).ToList();
         var sb = new StringBuilder();
-        var widths = new[] { 8, 24, 12, 10, 24 };
+        var widths = new[] { 6, 20, 9, 8, 20, 22 };
         sb.Append(TextFormatter.FormatTableHeader($"Navaids — '{query}'",
-            ["ID", "Name", "Type", "Freq", "Coordinates"], widths));
+            ["ID", "Name", "Type", "Freq", "Location", "Coordinates"], widths));
 
         foreach (var nav in displayed)
         {
             var coords = $"{nav.Latitude:F4}, {nav.Longitude:F4}";
+            var location = nav.State.Length > 0 ? $"{TextFormatter.Truncate(nav.City, 15)}, {nav.State}" : nav.City;
             sb.AppendLine(TextFormatter.FormatTableRow(
-                [nav.Id, Truncate(nav.Name, 22), nav.Type, nav.Frequency, coords],
+                [nav.Id, TextFormatter.Truncate(nav.Name, 19), nav.Type, nav.Frequency, location, coords],
                 widths));
         }
 
@@ -103,9 +104,6 @@ public class NavaidCommand(NasrDataService nasrDataService) : ITerminalCommand
 
         return sb.ToString();
     }
-
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex) => [];
 }
