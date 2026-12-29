@@ -5,7 +5,10 @@ using ZoaReference.Features.Terminal.Services;
 
 namespace ZoaReference.Features.Terminal.Commands;
 
-public class ListCommand(AviationApiChartService chartService, AirportRepository airportRepository) : ITerminalCommand
+public class ListCommand(
+    AviationApiChartService chartService,
+    AirportRepository airportRepository,
+    StarApproachConnectionService connectionService) : ITerminalCommand
 {
     private static readonly Dictionary<string, string> ChartTypeAliases = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -31,7 +34,7 @@ public class ListCommand(AviationApiChartService chartService, AirportRepository
                            "    list SJC APP       — Same (APP is alias for IAP)\n" +
                            "    list RNO APD       — RNO airport diagrams\n" +
                            "    list RNO TAXI      — Same (TAXI is alias for APD)\n" +
-                           "    list SMF APP TENCO — Search SMF approaches for TENCO";
+                           "    list SMF APP TENCO — SMF approaches that use the TENCO fix";
 
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
@@ -91,12 +94,19 @@ public class ListCommand(AviationApiChartService chartService, AirportRepository
                 .ToList();
         }
 
-        // Filter by search term (substring match on chart name)
+        // Filter by search term: part of the chart name, or a fix the procedure uses
         if (searchTerm is not null)
         {
-            chartList = chartList
-                .Where(c => c.ChartName.Contains(searchTerm, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            var matching = new List<Charts.Models.Chart>();
+            foreach (var chart in chartList)
+            {
+                if (chart.ChartName.Contains(searchTerm, StringComparison.OrdinalIgnoreCase)
+                    || await connectionService.ChartUsesFix(chart, airportId, searchTerm))
+                {
+                    matching.Add(chart);
+                }
+            }
+            chartList = matching;
         }
 
         if (chartList.Count == 0)

@@ -48,17 +48,28 @@ public partial class ChartCommand(
     public string Name => "chart";
     public string[] Aliases => ["charts"];
     public string Summary => "Look up airport charts";
+    private sealed record ChartOptions(bool LinkOnly, int? Rotation);
+
+    public IReadOnlySet<string> ValueOptions { get; } = new HashSet<string> { "rotate" };
+
     public string Usage => "chart <airport> [type] [search]\n" +
                            "    chart SFO          — All charts for SFO\n" +
                            "    chart SFO dp       — Filter by chart code (dp, star, iap, apd)\n" +
                            "    chart SFO ILS 28   — Search chart names\n" +
-                           "    chart SFO dyamd5   — Fuzzy search (matches DYAMD FIVE)";
+                           "    chart SFO dyamd5   — Fuzzy search (matches DYAMD FIVE)\n" +
+                           "    chart SFO dyamd5 --link  — Show the FAA PDF address (-l)\n" +
+                           "    chart SFO dyamd5 -r      — Turn 90°; also --rotate 90|180|270, --no-rotate";
 
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
         if (args.Positional.Length < 1)
         {
             return CommandResult.FromError("Usage: chart <airport> [type] [search]");
+        }
+
+        if (!TryParseOptions(args, out var options))
+        {
+            return CommandResult.FromError("--rotate takes 90, 180 or 270.");
         }
 
         var airportId = AirportIdHelper.NormalizeToIcao(args.Positional[0]);
@@ -75,8 +86,8 @@ public partial class ChartCommand(
         if (args.Positional.Length < 2)
         {
             return chartList.Count == 1
-                ? await OpenSingleChart(chartList[0])
-                : await FormatChartList(airportId, chartList);
+                ? await OpenSingleChart(chartList[0], options)
+                : FormatChartList(airportId, chartList, options);
         }
 
         var rawFilter = string.Join(" ", args.Positional[1..]);
@@ -95,8 +106,8 @@ public partial class ChartCommand(
             if (codeFiltered.Count > 0)
             {
                 return codeFiltered.Count == 1
-                    ? await OpenSingleChart(codeFiltered[0])
-                    : await FormatChartList(airportId, codeFiltered);
+                    ? await OpenSingleChart(codeFiltered[0], options)
+                    : FormatChartList(airportId, codeFiltered, options);
             }
         }
 
@@ -118,20 +129,39 @@ public partial class ChartCommand(
 
         if (best is not null)
         {
-            return await OpenSingleChart(best.Item);
+            return await OpenSingleChart(best.Item, options);
         }
 
-        return await FormatScoredPicker(airportId, closeMatches);
+        return FormatScoredPicker(airportId, closeMatches, options);
     }
 
-    private async Task<CommandResult> OpenSingleChart(Charts.Models.Chart chart)
+    private static bool TryParseOptions(CommandArgs args, out ChartOptions options)
     {
-        var url = await GetChartPdfUrl(chart);
+        int? rotation = args.HasFlag("r") ? 90 : args.HasFlag("no-rotate") ? 0 : null;
+        var valid = true;
+        if (args.HasFlag("rotate"))
+        {
+            valid = int.TryParse(args.OptionValue("rotate"), out var degrees) && degrees is 90 or 180 or 270;
+            rotation = degrees;
+        }
+        options = new ChartOptions(args.HasFlag("l", "link"), rotation);
+        return valid;
+    }
+
+    private async Task<CommandResult> OpenSingleChart(Charts.Models.Chart chart, ChartOptions options)
+    {
+        if (options.LinkOnly)
+        {
+            var links = chart.Pages.OrderBy(p => p.PageNumber).Select(p => $"  {TextFormatter.FormatUrl(p.PdfPath)}");
+            return CommandResult.FromText($"  {chart.ChartName}\r\n{string.Join("\r\n", links)}");
+        }
+
+        var url = await GetChartPdfUrl(chart, options.Rotation);
         var text = $"  Opening: {TextFormatter.Colorize(chart.ChartName, AnsiColor.Green)}";
         return CommandResult.FromUrl(text, url);
     }
 
-    private async Task<CommandResult> FormatChartList(string airportId, List<Charts.Models.Chart> chartList)
+    private CommandResult FormatChartList(string airportId, List<Charts.Models.Chart> chartList, ChartOptions options)
     {
         var sb = new StringBuilder();
         var grouped = chartList.GroupBy(c => c.ChartCode).OrderBy(g => ChartCodeOrder(g.Key));
@@ -148,12 +178,7 @@ public partial class ChartCommand(
                 var num = TextFormatter.Colorize($"  {index,3})", AnsiColor.Cyan);
                 sb.AppendLine($"{num} {chart.ChartName}");
 
-                var url = await GetChartPdfUrl(chart);
-                var name = chart.ChartName;
-                selections[index] = () => Task.FromResult(
-                    CommandResult.FromUrl(
-                        $"  Opening: {TextFormatter.Colorize(name, AnsiColor.Green)}",
-                        url));
+                selections[index] = () => OpenSingleChart(chart, options);
                 index++;
             }
         }
@@ -168,9 +193,10 @@ public partial class ChartCommand(
     /// Picker for ambiguous fuzzy results — shows match scores so the user
     /// can see why each candidate is competing.
     /// </summary>
-    private async Task<CommandResult> FormatScoredPicker(
+    private CommandResult FormatScoredPicker(
         string airportId,
-        IReadOnlyList<FuzzyMatcher.ScoredMatch<Charts.Models.Chart>> matches)
+        IReadOnlyList<FuzzyMatcher.ScoredMatch<Charts.Models.Chart>> matches,
+        ChartOptions options)
     {
         var sb = new StringBuilder();
         sb.AppendLine(TextFormatter.Colorize("  Multiple close matches — pick one:", AnsiColor.Gray));
@@ -187,12 +213,7 @@ public partial class ChartCommand(
             var score = TextFormatter.Colorize($"(score: {match.Score:F2})", AnsiColor.Gray);
             sb.AppendLine($"{num} {code} {chart.ChartName} {score}");
 
-            var url = await GetChartPdfUrl(chart);
-            var name = chart.ChartName;
-            selections[index] = () => Task.FromResult(
-                CommandResult.FromUrl(
-                    $"  Opening: {TextFormatter.Colorize(name, AnsiColor.Green)}",
-                    url));
+            selections[index] = () => OpenSingleChart(chart, options);
             index++;
         }
 
@@ -202,7 +223,7 @@ public partial class ChartCommand(
         return new CommandResult(sb.ToString()) { PendingSelections = selections };
     }
 
-    private async Task<string> GetChartPdfUrl(Charts.Models.Chart chart)
+    private async Task<string> GetChartPdfUrl(Charts.Models.Chart chart, int? rotation)
     {
         int? scrollToPage = null;
 
@@ -211,7 +232,8 @@ public partial class ChartCommand(
             scrollToPage = await chartPdfProcessingService.FindPageContainingFaaCode(chart);
         }
 
-        return $"{chart.PdfUrl}#view=Fit&zoom=page-fit" + (scrollToPage is not null ? $"&page={scrollToPage}" : string.Empty);
+        var query = rotation is null ? "" : $"?rotate={rotation}";
+        return $"{chart.PdfUrl}{query}#view=Fit&zoom=page-fit" + (scrollToPage is not null ? $"&page={scrollToPage}" : string.Empty);
     }
 
     private static int ChartCodeOrder(string code) => code.ToUpperInvariant() switch
@@ -287,7 +309,7 @@ public partial class ChartCommand(
         return null;
     }
 
-    [GeneratedRegex(@"^([A-Z]+)(\d)$")]
+    [GeneratedRegex(@"^([A-Z][A-Z ]*?)(\d)$")]
     private static partial Regex SidStarPatternRegex();
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex)

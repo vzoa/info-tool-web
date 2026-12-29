@@ -122,66 +122,26 @@ public partial class NasrDataService(
     /// <item><c>FMG1</c> → <c>MUSTANG1</c> (identifier + single digit)</item>
     /// <item><c>FMG FIVE</c> → <c>MUSTANG FIVE</c> (identifier + trailing words)</item>
     /// </list>
-    /// When the leading token is not a known navaid identifier, the input is returned unchanged.
-    /// Only the first word of the navaid's station name is used (e.g. "MUSTANG" from "MUSTANG VORTAC").
+    /// A lone identifier (<c>FMG</c> → <c>MUSTANG</c>) is rewritten too. When the leading token
+    /// is not a known navaid identifier, the input is returned unchanged.
     /// </remarks>
     public async Task<string> ResolveNavaidAlias(string input, CancellationToken ct = default)
     {
         var trimmed = input.Trim();
-        if (trimmed.Length == 0)
+
+        // "FMG1", "FMG FIVE" or "FMG": an identifier, then a digit, words or nothing.
+        var match = LeadingIdentRegex().Match(trimmed);
+        if (!match.Success)
         {
             return input;
         }
 
-        // Pattern 1: single token ending in one digit, e.g. "FMG1"
-        var match1 = IdentWithDigitRegex().Match(trimmed);
-        if (match1.Success)
-        {
-            var ident = match1.Groups[1].Value;
-            var digit = match1.Groups[2].Value;
-            var firstWord = await GetNavaidFirstWord(ident, ct);
-            if (firstWord is not null)
-            {
-                return $"{firstWord}{digit}";
-            }
-            return input;
-        }
-
-        // Pattern 2: first token is a navaid identifier, followed by one or more words
-        var spaceIdx = trimmed.IndexOf(' ');
-        if (spaceIdx > 0)
-        {
-            var ident = trimmed[..spaceIdx];
-            var rest = trimmed[(spaceIdx + 1)..];
-            if (IdentOnlyRegex().IsMatch(ident))
-            {
-                var firstWord = await GetNavaidFirstWord(ident, ct);
-                if (firstWord is not null)
-                {
-                    return $"{firstWord} {rest}";
-                }
-            }
-        }
-
-        return input;
+        var navaid = await GetNavaidById(match.Groups[1].Value, ct);
+        return string.IsNullOrWhiteSpace(navaid?.Name) ? input : navaid.Name + match.Groups[2].Value;
     }
 
-    private async Task<string?> GetNavaidFirstWord(string ident, CancellationToken ct)
-    {
-        var navaid = await GetNavaidById(ident, ct);
-        if (navaid is null || string.IsNullOrWhiteSpace(navaid.Name))
-        {
-            return null;
-        }
-        var spaceIdx = navaid.Name.IndexOf(' ');
-        return spaceIdx < 0 ? navaid.Name : navaid.Name[..spaceIdx];
-    }
-
-    [GeneratedRegex(@"^([A-Z]+)(\d)$")]
-    private static partial Regex IdentWithDigitRegex();
-
-    [GeneratedRegex(@"^[A-Z]+$")]
-    private static partial Regex IdentOnlyRegex();
+    [GeneratedRegex(@"^([A-Z]+)(\d|\s.+|)$")]
+    private static partial Regex LeadingIdentRegex();
 
     /// <summary>
     /// Finds a navaid whose station name starts with the given word (as stored in NASR AWY records).

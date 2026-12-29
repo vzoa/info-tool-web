@@ -21,8 +21,12 @@ public class ChartPdfProcessingService(
     /// Downloads all pages of a chart PDF, detects and corrects rotation using text orientation,
     /// merges multi-page charts into a single PDF, and caches the result.
     /// </summary>
+    /// <param name="chart">The chart to process.</param>
+    /// <param name="rotationOverride">Degrees to turn every page by, or null to detect it per page.</param>
+    /// <param name="ct">Cancels the download.</param>
     public async Task<ProcessedChart?> GetProcessedPdf(
         Chart chart,
+        int? rotationOverride,
         CancellationToken ct = default)
     {
         // Key on the source PDF identity, not IcaoIdent/ChartSeq. Non-towered airports have
@@ -32,7 +36,7 @@ public class ChartPdfProcessingService(
         // also let airports sharing the same volume PDF reuse one cache entry.
         var pdfIdentity = string.Join(
             ",", chart.Pages.OrderBy(p => p.PageNumber).Select(p => p.PdfName));
-        var cacheKey = $"ProcessedPdf:{chart.ChartName}:{pdfIdentity}";
+        var cacheKey = $"ProcessedPdf:{chart.ChartName}:{pdfIdentity}:{rotationOverride?.ToString() ?? "auto"}";
         if (cache.TryGetValue<ProcessedChart>(cacheKey, out var cached))
         {
             return cached;
@@ -52,7 +56,7 @@ public class ChartPdfProcessingService(
 
             foreach (var pdfBytes in pdfBytesList)
             {
-                var rotation = rotationDetector.DetectRotation(pdfBytes);
+                var rotation = rotationOverride ?? rotationDetector.DetectRotation(pdfBytes);
 
                 using var inputStream = new MemoryStream(pdfBytes);
                 using var inputDoc = PdfReader.Open(
@@ -100,7 +104,7 @@ public class ChartPdfProcessingService(
         int? scrollToPage = null;
         try
         {
-            var processed = await GetProcessedPdf(chart);
+            var processed = await GetProcessedPdf(chart, rotationOverride: null);
             if (processed is not null)
             {
                 scrollToPage = pdfSectionFinder.FindPageFromBytes(processed.PdfData, $"({chart.FaaIdent})");
