@@ -37,8 +37,11 @@ public partial class StarApproachConnectionService(
             .Where(c => c.ChartCode == "IAP" && !c.ChartName.Contains("CONT."))
             .ToList();
 
-        var star = await cifpService.GetProcedureDetail(airportId, starData.Identifier, ct)
-            ?? throw new InvalidOperationException($"CIFP lists {starData.Identifier} at {airportId} but has no legs for it");
+        var star = await cifpService.GetProcedureDetail(airportId, starData.Identifier, ct);
+        if (star is null)
+        {
+            return (null, []);
+        }
 
         var approaches = await cifpService.GetApproachesForAirport(airportId, ct);
         var starWaypoints = new HashSet<string>(starData.Waypoints);
