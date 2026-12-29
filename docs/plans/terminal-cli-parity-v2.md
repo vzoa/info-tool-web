@@ -31,5 +31,7 @@ Left out, since they concern a local program: `--browser`, `--no-cache`, `setbro
 
 - **NASR files an MEA under the fix where the segment starts.** CIFP airway records do the same, which gives a cross-check.
 - **CIFP approach code `H` is RNAV (RNP) and `R` is RNAV (GPS)**, as the chart names show.
+- **CIFP altitude codes `H`, `J` and `V` mean "at or above"**, like `+`. They mark the final approach fix, the glide slope intercept and a step-down fix.
+- **NASR lists U.S. border crossings as airway points** with no coordinates. They end an MEA segment but are not fixes.
 - **CIFP marks where an airway stops** with `E` in column 41. The next fix in sequence can be hundreds of miles away.
 - **The charts API calls arrivals `STR`.** `Chart.FromAviationApiDto` maps it to `STAR`.

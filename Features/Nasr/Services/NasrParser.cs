@@ -66,10 +66,12 @@ public static partial class NasrParser
             // Prefer the short identifier marker in the record tail
             // (e.g. "SJC V334 *SJC*D" → "SJC", "V334 *SUNOL*CA" → "SUNOL");
             // fall back to the first word of the station name field.
+            var stationName = SafeSubstring(line, 15, 30).Trim();
             var fixId = FixIdMarkerRegex().Match(SafeSubstring(line, 111, line.Length)) is { Success: true } m
                 ? m.Groups[1].Value
-                : SafeSubstring(line, 15, 30).Trim()
-                    .Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                : stationName.EndsWith("BORDER", StringComparison.Ordinal)
+                    ? AirwayFix.UsBorder
+                    : stationName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
 
             var latStr = SafeSubstring(line, 83, 14).Trim();
             var lonStr = SafeSubstring(line, 97, 14).Trim();

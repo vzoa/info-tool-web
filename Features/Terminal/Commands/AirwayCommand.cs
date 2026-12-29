@@ -46,6 +46,7 @@ public class AirwayCommand(NasrDataService nasrDataService, CifpService cifpServ
     private async Task<CommandResult> ExecuteAirwayLookupAsync(string airwayId, HashSet<string> highlights)
     {
         var fixes = (await nasrDataService.GetAirwayFixes(airwayId))
+            .Where(f => !f.IsBorder)
             .OrderBy(f => f.Sequence)
             .ToList();
 
@@ -187,6 +188,7 @@ public class AirwayCommand(NasrDataService nasrDataService, CifpService cifpServ
         foreach (var airwayId in sorted)
         {
             var fixes = (await nasrDataService.GetAirwayFixes(airwayId))
+                .Where(f => !f.IsBorder)
                 .OrderBy(f => f.Sequence)
                 .ToList();
 

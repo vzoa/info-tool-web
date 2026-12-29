@@ -36,6 +36,8 @@ CASES: dict[str, list[str]] = {
     "bearing OAK FMG": ["162.0", "47.2°", "NE"],
     "airway V334": ["SAC (SACRAMENTO)", "VISTO", "SUNOL", "6 fixes"],
     "airway V108": ["3 segments", "no airway between CROIT and OAKEY"],
+    "airway V112": ["25 fixes"],
+    "mea V112": ["U.S. border", "11,000"],
     "airway SUNOL": ["V301", "V334", "ALTAM..[SUNOL]..SJC (SAN JOSE)"],
     "navaid FMG": ["MUSTANG", "VORTAC", "39.5313, -119.6561"],
     "approaches RNO SCOLA1": ["KLOCK", "ILS Z OR LOC Z RWY 17R", "RNAV (RNP) Y RWY 17L"],
