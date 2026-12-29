@@ -271,6 +271,14 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
             .Select(run => $"{airway} {points[run.First()].FixId}-{points[run.Last() + 1].FixId}")
             .ToList();
 
+    /// <summary>Names an airway once when all its segments are GNSS-only, else each such segment.</summary>
+    private static IEnumerable<string> DescribeGnss(List<MeaSegment> segments) =>
+        segments
+            .GroupBy(s => s.Airway)
+            .SelectMany(airway => airway.All(s => s.IsGnss)
+                ? [airway.Key]
+                : airway.Where(s => s.IsGnss).Select(s => $"{s.Airway} {s.FromFix}-{s.ToFix}"));
+
     private static CommandResult RenderSegments(
         string routeLabel,
         List<MeaSegment> allSegments,
@@ -288,16 +296,23 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 
         if (alertAltFt.HasValue)
         {
+            // The table marks GNSS MEAs, but a check hides the segments that pass.
+            var gnss = allSegments.Any(s => s.IsGnss) ? " — GNSS REQUIRED" : "";
+            if (gnss.Length > 0)
+            {
+                notes = [.. notes, $"Only a GNSS MEA for: {string.Join(", ", DescribeGnss(allSegments))}"];
+            }
+
             if (alertAltFt.Value >= maxMea && missing.Count > 0)
             {
                 sb.AppendLine(TextFormatter.Colorize(
-                    $"INCOMPLETE: {alertAltFt.Value:N0} ft meets the known MEAs (up to {maxMea:N0} ft), but part of {routeLabel} has no MEA data",
+                    $"INCOMPLETE: {alertAltFt.Value:N0} ft meets the known MEAs (up to {maxMea:N0} ft), but part of {routeLabel} has no MEA data{gnss}",
                     AnsiColor.Yellow));
             }
             else if (alertAltFt.Value >= maxMea)
             {
                 sb.AppendLine(TextFormatter.Colorize(
-                    $"SAFE: {alertAltFt.Value:N0} ft meets MEA requirement of {maxMea:N0} ft on {routeLabel}",
+                    $"SAFE: {alertAltFt.Value:N0} ft meets MEA requirement of {maxMea:N0} ft on {routeLabel}{gnss}",
                     AnsiColor.Green));
             }
             else
