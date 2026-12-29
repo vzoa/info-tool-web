@@ -124,10 +124,10 @@ public class AirwayCommand(NasrDataService nasrDataService, CifpService cifpServ
                 var to = fixes[i];
                 if (IsGap(from, to, segmentEnds)) continue;
                 if (!bySeq.TryGetValue(Math.Min(from.Sequence, to.Sequence), out var r)) continue;
-                if (r.Mea is null && r.Moca is null) continue;
+                if (r.EffectiveMea is null && r.Moca is null) continue;
                 rows.Add([
                     from.FixId, to.FixId,
-                    r.Mea.HasValue ? $"{r.Mea:N0}" : "-",
+                    r.EffectiveMea is null ? "-" : $"{r.EffectiveMea}{(r.IsGnssOnly ? " (GNSS)" : "")}",
                     r.Moca.HasValue ? $"{r.Moca:N0}" : "-"
                 ]);
             }
@@ -135,7 +135,7 @@ public class AirwayCommand(NasrDataService nasrDataService, CifpService cifpServ
             if (rows.Count > 0)
             {
                 sb.AppendLine();
-                var rWidths = new[] { 12, 12, 10, 10 };
+                var rWidths = new[] { 12, 12, 24, 10 };
                 sb.Append(TextFormatter.FormatTableHeader($"MEA/MOCA — {airwayId}",
                     ["From", "To", "MEA", "MOCA"], rWidths));
                 foreach (var row in rows)

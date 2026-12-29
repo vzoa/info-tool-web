@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using ZoaReference.Common;
 using ZoaReference.Features.Nasr.Models;
 using ZoaReference.Features.Nasr.Services;
 using ZoaReference.Features.Terminal.Services;
@@ -8,7 +9,10 @@ namespace ZoaReference.Features.Terminal.Commands;
 
 public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalCommand
 {
-    private sealed record MeaSegment(string Airway, string FromFix, string ToFix, int MeaFt, int? MocaFt);
+    private sealed record MeaSegment(string Airway, string FromFix, string ToFix, int MeaFt, bool IsGnss, int? MocaFt);
+
+    /// <param name="Missing">Stretches without an MEA, such as <c>V6 SAC-FOLLY</c>.</param>
+    private sealed record LegMeas(List<MeaSegment> Segments, List<string> Missing);
 
     // A missing entry or exit fix means the whole airway.
     private sealed record RouteLeg(string Airway, string? EntryFix, string? ExitFix);
@@ -22,7 +26,8 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
                            "    mea V25                       — Every MEA along V25\n" +
                            "    mea OAK V494 SAC V6 SWR       — Route with several airways\n" +
                            "    mea SAC V6 SWR -a 070         — Check 7,000 ft, listing only the segments above it\n" +
-                           "    mea SJC MOD                   — Fallback: common airways between two fixes";
+                           "    mea SJC MOD                   — Fallback: common airways between two fixes\n" +
+                           "    (GNSS) marks an MEA that needs GNSS, the only kind on T and Q routes";
 
     public IReadOnlySet<string> ValueOptions { get; } = new HashSet<string> { "a", "altitude" };
 
@@ -74,20 +79,19 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 
     private async Task<CommandResult> RunRouteMode(string[] tokens, int? alertAltFt)
     {
-        var legs = ParseRoute(tokens);
         var allSegments = new List<MeaSegment>();
-        var unresolvedLegs = new List<string>();
+        var missing = new List<string>();
         var notes = new List<string>();
 
-        foreach (var leg in legs)
+        foreach (var leg in ParseRoute(tokens))
         {
-            var segs = await CollectSegmentsForLeg(leg);
-            if (segs.Count == 0)
+            var meas = await CollectSegmentsForLeg(leg);
+            allSegments.AddRange(meas.Segments);
+            missing.AddRange(meas.Missing);
+            if (meas.Segments.Count == 0)
             {
-                unresolvedLegs.Add($"{leg.EntryFix} {leg.Airway} {leg.ExitFix}".Trim());
                 continue;
             }
-            allSegments.AddRange(segs);
 
             var airwayFixes = await nasrDataService.GetAirwayFixes(leg.Airway);
             notes.AddRange(new[] { leg.EntryFix, leg.ExitFix }
@@ -95,22 +99,12 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
                 .Select(fix => $"{fix} is not on {leg.Airway}, so all of {leg.Airway} is counted"));
         }
 
-        if (unresolvedLegs.Count > 0)
-        {
-            notes.Add("No MEA/MOCA data for: " + string.Join(", ", unresolvedLegs));
-        }
-
-        if (allSegments.Count == 0)
-        {
-            var detail = unresolvedLegs.Count > 0
-                ? "\nNo MEA/MOCA data for: " + string.Join(", ", unresolvedLegs)
-                : "";
-            return CommandResult.FromError("No MEA/MOCA data found for this route." + detail);
-        }
-
-        var routeLabel = string.Join(" ", tokens);
-        return RenderSegments(routeLabel, allSegments, alertAltFt, notes, hasUnknownLegs: unresolvedLegs.Count > 0);
+        return allSegments.Count == 0
+            ? CommandResult.FromError($"No MEA data found for this route.\n{MissingNote(missing)}")
+            : RenderSegments(string.Join(" ", tokens), allSegments, alertAltFt, notes, missing);
     }
+
+    private static string MissingNote(List<string> missing) => "No MEA data for: " + string.Join(", ", missing);
 
     private async Task<CommandResult> RunFixPairMode(string fix1, string fix2, int? alertAltFt)
     {
@@ -132,18 +126,20 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         // For each common airway, run the same segment-range collection used
         // by route mode so fix-pair mode shares one code path.
         var allSegments = new List<MeaSegment>();
+        var missing = new List<string>();
         foreach (var airwayId in commonAirways)
         {
-            var leg = new RouteLeg(airwayId, fix1, fix2);
-            allSegments.AddRange(await CollectSegmentsForLeg(leg));
+            var meas = await CollectSegmentsForLeg(new RouteLeg(airwayId, fix1, fix2));
+            allSegments.AddRange(meas.Segments);
+            missing.AddRange(meas.Missing);
         }
 
         if (allSegments.Count == 0)
         {
-            return CommandResult.FromError($"No MEA/MOCA data found between {fix1} and {fix2}");
+            return CommandResult.FromError($"No MEA data found between {fix1} and {fix2}");
         }
 
-        return RenderSegments($"{fix1} → {fix2}", allSegments, alertAltFt, notes: [], hasUnknownLegs: false);
+        return RenderSegments($"{fix1} → {fix2}", allSegments, alertAltFt, notes: [], missing);
     }
 
     /// <summary>
@@ -190,72 +186,97 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
     }
 
     /// <summary>
-    /// For a single leg (airway + entry/exit fixes), finds all restrictions
-    /// whose endpoints fall within the traversed sequence range on the airway.
-    /// Mirrors <c>mea.py:get_mea_for_route</c>: when one of the entry/exit fixes
-    /// can't be resolved on the airway (e.g. the user gave us an airport ICAO
-    /// at the route boundary), fall back to returning every restriction on the
-    /// airway rather than silently dropping the leg.
+    /// Finds the MEA of every segment of a leg, in the direction flown. When the entry or
+    /// exit fix is not on the airway (e.g. an airport at the end of the route), the whole
+    /// airway counts, in both directions, rather than silently dropping the leg.
+    /// Mirrors <c>mea.py:get_mea_for_route</c>.
     /// </summary>
-    private async Task<List<MeaSegment>> CollectSegmentsForLeg(RouteLeg leg)
+    private async Task<LegMeas> CollectSegmentsForLeg(RouteLeg leg)
     {
-        var fixes = await nasrDataService.GetAirwayFixes(leg.Airway);
-        var restrictions = await nasrDataService.GetAirwayRestrictions(leg.Airway);
-        if (fixes.Count == 0 || restrictions.Count == 0)
-        {
-            return [];
-        }
+        var points = (await nasrDataService.GetAirwayFixes(leg.Airway)).OrderBy(f => f.Sequence).ToList();
+        var restrictions = (await nasrDataService.GetAirwayRestrictions(leg.Airway))
+            .GroupBy(r => r.Sequence)
+            .ToDictionary(g => g.Key, g => g.First());
 
-        int? entrySeq = null, exitSeq = null;
-        foreach (var fix in fixes)
-        {
-            if (entrySeq is null && fix.FixId.Equals(leg.EntryFix, StringComparison.OrdinalIgnoreCase))
-            {
-                entrySeq = fix.Sequence;
-            }
-            if (exitSeq is null && fix.FixId.Equals(leg.ExitFix, StringComparison.OrdinalIgnoreCase))
-            {
-                exitSeq = fix.Sequence;
-            }
-        }
+        var entry = points.FindIndex(f => f.FixId.Equals(leg.EntryFix, StringComparison.OrdinalIgnoreCase));
+        var exit = points.FindIndex(f => f.FixId.Equals(leg.ExitFix, StringComparison.OrdinalIgnoreCase));
+        var isRangeFlown = entry >= 0 && exit >= 0;
+        var (first, last) = isRangeFlown ? (Math.Min(entry, exit), Math.Max(entry, exit)) : (0, points.Count - 1);
 
-        var orderedFixes = fixes.OrderBy(f => f.Sequence).ToList();
         var segments = new List<MeaSegment>();
-        foreach (var r in restrictions)
+        var missingStarts = new List<int>();
+        for (var i = first; i < last; i++)
         {
-            if (r.Mea is null) continue;
-
-            // A restriction at sequence N covers the segment from that fix to the
-            // next one. When both route endpoints resolved, keep only segments
-            // inside the traversed range.
-            if (entrySeq is not null && exitSeq is not null)
+            var restriction = restrictions.GetValueOrDefault(points[i].Sequence);
+            if (restriction?.EffectiveMea is { } mea)
             {
-                var minSeq = Math.Min(entrySeq.Value, exitSeq.Value);
-                var maxSeq = Math.Max(entrySeq.Value, exitSeq.Value);
-                if (r.Sequence < minSeq || r.Sequence >= maxSeq) continue;
+                bool[] directions = isRangeFlown ? [entry > exit] : mea.OppositeFeet is null ? [false] : [false, true];
+                segments.AddRange(directions.Select(backwards => ToSegment(points, i, restriction, mea, backwards)));
             }
-
-            var startIdx = orderedFixes.FindIndex(f => f.Sequence == r.Sequence);
-            if (startIdx < 0 || startIdx == orderedFixes.Count - 1) continue;
-            var fromFix = orderedFixes[startIdx].FixId;
-            var toFix = orderedFixes[startIdx + 1].FixId;
-
-            segments.Add(new MeaSegment(
-                leg.Airway,
-                fromFix,
-                toFix,
-                r.Mea.Value,
-                r.Moca));
+            else if (isRangeFlown || !(restriction is { IsGap: true } || (points[i].IsBorder && points[i + 1].IsBorder)))
+            {
+                // A gap, or the stretch between two border crossings, is no part of the airway.
+                missingStarts.Add(i);
+            }
         }
-        return segments;
+
+        return new LegMeas(segments, segments.Count == 0
+            ? [$"{leg.EntryFix} {leg.Airway} {leg.ExitFix}".Trim()]
+            : DescribeStretches(leg.Airway, points, missingStarts));
     }
+
+    private static MeaSegment ToSegment(
+        List<AirwayFix> points, int start, AirwayRestriction restriction, DirectionalMea mea, bool backwards)
+    {
+        var bearing = SegmentBearing(points, start);
+        if (backwards)
+        {
+            bearing = (bearing + 180) % 360;
+        }
+
+        var (from, to) = backwards ? (points[start + 1], points[start]) : (points[start], points[start + 1]);
+        return new MeaSegment(
+            restriction.AirwayId, from.FixId, to.FixId, mea.FeetFor(bearing), restriction.IsGnssOnly, restriction.Moca);
+    }
+
+    /// <summary>
+    /// Bearing of a segment in sequence order. A border crossing has no coordinates, so the
+    /// segment on the other side of the fix next to it stands in.
+    /// </summary>
+    private static double? SegmentBearing(List<AirwayFix> points, int start)
+    {
+        if (points[start].IsBorder)
+        {
+            start++;
+        }
+        else if (points[start + 1].IsBorder)
+        {
+            start--;
+        }
+
+        if (start < 0 || start + 1 >= points.Count || points[start].IsBorder || points[start + 1].IsBorder)
+        {
+            return null;
+        }
+
+        var (from, to) = (points[start], points[start + 1]);
+        return GeoMath.InitialBearing(from.Latitude, from.Longitude, to.Latitude, to.Longitude);
+    }
+
+    /// <summary>Joins neighbouring segments: starts 3, 4 and 5 are one stretch from point 3 to point 6.</summary>
+    private static List<string> DescribeStretches(string airway, List<AirwayFix> points, List<int> starts) =>
+        starts
+            .Select((start, index) => (Start: start, Run: start - index))
+            .GroupBy(s => s.Run, s => s.Start)
+            .Select(run => $"{airway} {points[run.First()].FixId}-{points[run.Last() + 1].FixId}")
+            .ToList();
 
     private static CommandResult RenderSegments(
         string routeLabel,
         List<MeaSegment> allSegments,
         int? alertAltFt,
         List<string> notes,
-        bool hasUnknownLegs)
+        List<string> missing)
     {
         var maxMea = allSegments.Max(s => s.MeaFt);
         var shownSegments = allSegments
@@ -267,7 +288,7 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 
         if (alertAltFt.HasValue)
         {
-            if (alertAltFt.Value >= maxMea && hasUnknownLegs)
+            if (alertAltFt.Value >= maxMea && missing.Count > 0)
             {
                 sb.AppendLine(TextFormatter.Colorize(
                     $"INCOMPLETE: {alertAltFt.Value:N0} ft meets the known MEAs (up to {maxMea:N0} ft), but part of {routeLabel} has no MEA data",
@@ -311,7 +332,7 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 
         if (shownSegments.Count == 0)
         {
-            sb.AppendLine(hasUnknownLegs
+            sb.AppendLine(missing.Count > 0
                 ? "  All segments with an MEA meet the specified altitude."
                 : "  All segments meet the specified altitude.");
         }
@@ -319,13 +340,13 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         foreach (var airwayId in airwayOrder)
         {
             var airwaySegs = byAirway[airwayId];
-            var widths = new[] { 12, 12, 10, 10 };
+            var widths = new[] { 12, 12, 16, 10 };
             sb.Append(TextFormatter.FormatTableHeader($"MEA/MOCA — {airwayId}",
                 ["From", "To", "MEA", "MOCA"], widths));
 
             foreach (var seg in airwaySegs)
             {
-                var meaStr = $"{seg.MeaFt:N0}";
+                var meaStr = $"{seg.MeaFt:N0}{(seg.IsGnss ? " (GNSS)" : "")}";
                 if (alertAltFt.HasValue)
                 {
                     meaStr = TextFormatter.Colorize(meaStr, AnsiColor.Red);
@@ -334,6 +355,11 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 
                 sb.AppendLine(TextFormatter.FormatTableRow([seg.FromFix, seg.ToFix, meaStr, mocaStr], widths));
             }
+        }
+
+        if (missing.Count > 0)
+        {
+            notes = [.. notes, MissingNote(missing)];
         }
 
         foreach (var note in notes)

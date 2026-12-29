@@ -38,6 +38,8 @@ CASES: dict[str, list[str]] = {
     "airway V108": ["3 segments", "no airway between CROIT and OAKEY"],
     "airway V112": ["25 fixes"],
     "mea V112": ["U.S. border", "11,000"],
+    "mea INLET V1 PLANN": ["2,100"],
+    "mea PLANN V1 INLET": ["5,000"],
     "airway SUNOL": ["V301", "V334", "ALTAM..[SUNOL]..SJC (SAN JOSE)"],
     "navaid FMG": ["MUSTANG", "VORTAC", "39.5313, -119.6561"],
     "approaches RNO SCOLA1": ["KLOCK", "ILS Z OR LOC Z RWY 17R", "RNAV (RNP) Y RWY 17L"],
