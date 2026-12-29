@@ -21,7 +21,7 @@ It runs each command through both tools and checks that the facts listed in `CAS
 | `airport` | Shows the IATA code and FIR. |
 | `approaches`, `uses` | A table, or grouped by procedure type. |
 | `atis` | Any airport in the feed can be asked for by name; `atis all` keeps to the configured airports. |
-| `mea` | Two fixes without an airway look up the airways they share. |
+| `mea` | Two fixes without an airway look up the airways they share. An altitude check is never "SAFE" when part of the route has no MEA data. |
 | `cifp` | IAF, IF and FAF are coloured. An unknown transition is an error that lists the valid ones. |
 | `descent`, `distance` | Only an exact identifier or name counts as a match. |
 

@@ -109,7 +109,7 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         }
 
         var routeLabel = string.Join(" ", tokens);
-        return RenderSegments(routeLabel, allSegments, alertAltFt, notes);
+        return RenderSegments(routeLabel, allSegments, alertAltFt, notes, hasUnknownLegs: unresolvedLegs.Count > 0);
     }
 
     private async Task<CommandResult> RunFixPairMode(string fix1, string fix2, int? alertAltFt)
@@ -143,7 +143,7 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
             return CommandResult.FromError($"No MEA/MOCA data found between {fix1} and {fix2}");
         }
 
-        return RenderSegments($"{fix1} → {fix2}", allSegments, alertAltFt, notes: []);
+        return RenderSegments($"{fix1} → {fix2}", allSegments, alertAltFt, notes: [], hasUnknownLegs: false);
     }
 
     /// <summary>
@@ -254,7 +254,8 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         string routeLabel,
         List<MeaSegment> allSegments,
         int? alertAltFt,
-        List<string> notes)
+        List<string> notes,
+        bool hasUnknownLegs)
     {
         var maxMea = allSegments.Max(s => s.MeaFt);
         var shownSegments = allSegments
@@ -266,7 +267,13 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 
         if (alertAltFt.HasValue)
         {
-            if (alertAltFt.Value >= maxMea)
+            if (alertAltFt.Value >= maxMea && hasUnknownLegs)
+            {
+                sb.AppendLine(TextFormatter.Colorize(
+                    $"INCOMPLETE: {alertAltFt.Value:N0} ft meets the known MEAs (up to {maxMea:N0} ft), but part of {routeLabel} has no MEA data",
+                    AnsiColor.Yellow));
+            }
+            else if (alertAltFt.Value >= maxMea)
             {
                 sb.AppendLine(TextFormatter.Colorize(
                     $"SAFE: {alertAltFt.Value:N0} ft meets MEA requirement of {maxMea:N0} ft on {routeLabel}",
@@ -304,7 +311,9 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 
         if (shownSegments.Count == 0)
         {
-            sb.AppendLine("  All segments meet the specified altitude.");
+            sb.AppendLine(hasUnknownLegs
+                ? "  All segments with an MEA meet the specified altitude."
+                : "  All segments meet the specified altitude.");
         }
 
         foreach (var airwayId in airwayOrder)
