@@ -111,10 +111,14 @@ public class UsesCommand(CifpService cifpService) : ITerminalCommand
                     CifpProcedureType.Approach => "Approaches",
                     _ => "?"
                 };
-                var ids = string.Join(", ", typeGroup
-                    .Select(p => p.ProcedureId)
-                    .OrderBy(i => i, StringComparer.OrdinalIgnoreCase));
-                sb.AppendLine($"    {TextFormatter.Colorize(label + ":", AnsiColor.Gray)} {ids}");
+                sb.AppendLine($"    {TextFormatter.Colorize(label + ":", AnsiColor.Gray)}");
+                foreach (var usage in typeGroup)
+                {
+                    var name = usage.Type == CifpProcedureType.Approach
+                        ? $"{CifpService.DescribeApproach(usage.ProcedureId)} ({usage.ProcedureId})"
+                        : usage.ProcedureId;
+                    sb.AppendLine($"      {name}");
+                }
             }
             sb.AppendLine();
         }

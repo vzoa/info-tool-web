@@ -26,7 +26,7 @@ public partial class StarApproachConnectionService(
     public async Task<(CifpStarData? Star, List<ApproachConnection> Connections)>
         FindConnectionsForStar(string airportId, string starName, CancellationToken ct = default)
     {
-        var starData = await cifpService.GetStarData(airportId, starName, ct);
+        var starData = await cifpService.ResolveStar(airportId, starName, ct);
         if (starData is null)
         {
             return (null, []);
@@ -57,7 +57,7 @@ public partial class StarApproachConnectionService(
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fix, FixRole.IAF,
-                    ExtractRunway(iapChart.ChartName)));
+                    ExtractRunway(iapChart.ChartName), null));
             }
 
             var ifConnections = starWaypoints.Intersect(ifSet).Except(iafConnections).ToList();
@@ -65,7 +65,7 @@ public partial class StarApproachConnectionService(
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fix, FixRole.IF,
-                    ExtractRunway(iapChart.ChartName)));
+                    ExtractRunway(iapChart.ChartName), null));
             }
 
             var feederFixes = new HashSet<string>(matchedApproach.FeederFixes);
@@ -79,7 +79,7 @@ public partial class StarApproachConnectionService(
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fix, FixRole.Feeder,
-                    ExtractRunway(iapChart.ChartName)));
+                    ExtractRunway(iapChart.ChartName), matchedApproach.FeederPaths[fix]));
             }
         }
 
@@ -117,24 +117,49 @@ public partial class StarApproachConnectionService(
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fixName, FixRole.IAF,
-                    ExtractRunway(iapChart.ChartName)));
+                    ExtractRunway(iapChart.ChartName), null));
             }
             else if (matchedApproach.IfFixes.Contains(fixName))
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fixName, FixRole.IF,
-                    ExtractRunway(iapChart.ChartName)));
+                    ExtractRunway(iapChart.ChartName), null));
             }
             else if (matchedApproach.FeederFixes.Contains(fixName))
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fixName, FixRole.Feeder,
-                    ExtractRunway(iapChart.ChartName)));
+                    ExtractRunway(iapChart.ChartName), matchedApproach.FeederPaths[fixName]));
             }
         }
 
         connections.Sort((a, b) => string.Compare(a.ApproachChartName, b.ApproachChartName, StringComparison.Ordinal));
         return connections;
+    }
+
+    /// <summary>
+    /// Whether a chart's procedure uses a fix, for searches such as <c>list SMF APP TENCO</c>
+    /// where the chart name does not mention it. Approaches are searched by their entry
+    /// fixes. Mirrors <c>charts.py:search_chart_cifp</c>.
+    /// </summary>
+    public async Task<bool> ChartUsesFix(Chart chart, string airportId, string fix, CancellationToken ct = default)
+    {
+        fix = fix.ToUpperInvariant();
+        switch (chart.ChartCode)
+        {
+            case "IAP":
+                var approaches = await cifpService.GetApproachesForAirport(airportId, ct);
+                var approach = MatchChartToApproach(chart.ChartName, approaches);
+                return approach is not null
+                       && (approach.EntryFixes.Contains(fix) || approach.FeederPaths.ContainsKey(fix));
+            case "STAR":
+                var star = await cifpService.GetStarData(airportId, chart.ChartName, ct);
+                return star?.Waypoints.Contains(fix) ?? false;
+            case "DP":
+                return (await cifpService.GetSidFixes(airportId, chart.ChartName, ct)).Contains(fix);
+            default:
+                return false;
+        }
     }
 
     private static CifpApproach? MatchChartToApproach(

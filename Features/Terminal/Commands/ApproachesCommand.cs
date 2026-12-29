@@ -11,8 +11,8 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
     public string[] Aliases => ["apps"];
     public string Summary => "Find approach charts connected to a STAR or fix";
     public string Usage => "approaches <airport> <star|fix> [runways...]\n" +
-                           "    approaches OAK CNDEL5      — Approaches connected to CNDEL5 STAR\n" +
-                           "    approaches OAK CNDEL       — Approaches via CNDEL fix\n" +
+                           "    approaches RNO SCOLA1      — Approaches connected to the SCOLA1 STAR\n" +
+                           "    approaches RNO KLOCK       — Approaches via the KLOCK fix\n" +
                            "    approaches RNO SCOLA1 17   — Filter to runway 17 (matches 17, 17L, 17R)";
 
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
@@ -30,6 +30,7 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
 
         List<ApproachConnection> connections;
         string headerLabel;
+        var sb = new StringBuilder();
 
         if (StarApproachConnectionService.IsStarName(query))
         {
@@ -46,6 +47,12 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
             }
             connections = starConnections;
             headerLabel = $"STAR {star.Identifier}";
+            if (star.Identifier != query)
+            {
+                sb.AppendLine(TextFormatter.Colorize($"  Showing {star.Identifier} for {query}", AnsiColor.Gray));
+            }
+            sb.Append(TextFormatter.Wrap($"{star.Identifier} fixes: {string.Join(", ", star.Waypoints)}"));
+            sb.AppendLine();
         }
         else
         {
@@ -70,11 +77,11 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
             var msg = $"No approach connections found for {headerLabel} at {airportId}{suffix}";
             if (StarApproachConnectionService.IsStarName(query))
                 msg += "\n(Vectors to final approach course may be required)";
-            return CommandResult.FromError(msg);
+            sb.AppendLine(TextFormatter.Colorize(msg, AnsiColor.Yellow));
+            return CommandResult.FromText(sb.ToString());
         }
 
-        var sb = new StringBuilder();
-        var widths = new[] { 36, 14, 10, 10 };
+        var widths = new[] { 36, 18, 10, 10 };
         sb.Append(TextFormatter.FormatTableHeader(
             $"Approach Connections — {airportId} via {headerLabel}",
             ["Approach", "Fix", "Role", "Runway"], widths));
@@ -89,7 +96,10 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
                 FixRole.Feeder => TextFormatter.Colorize("Feeder", AnsiColor.Cyan),
                 _ => "-"
             };
-            sb.AppendLine($"  {conn.ApproachChartName.PadRight(widths[0])}{conn.ConnectingFix.PadRight(widths[1])}{role.PadRight(widths[2] + 10)}{conn.Runway ?? "-"}");
+            var fix = conn.FeederDestination is null
+                ? conn.ConnectingFix
+                : $"{conn.ConnectingFix} → {conn.FeederDestination}";
+            sb.AppendLine(TextFormatter.FormatTableRow([conn.ApproachChartName, fix, role, conn.Runway ?? "-"], widths));
         }
 
         return CommandResult.FromText(sb.ToString());

@@ -75,6 +75,21 @@ public partial class NasrDataService(
     }
 
     /// <summary>
+    /// Identifiers of every navaid with a name, since several can share one (CONCORD is both
+    /// CCR and CON). A name typed without its spaces (<c>BIGSUR</c>) matches too.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetNavaidIdsByName(string name, CancellationToken ct = default)
+    {
+        var navaids = await GetNavaids(ct);
+        var compactName = name.Replace(" ", "");
+        return navaids
+            .Where(n => n.Name.Replace(" ", "").Equals(compactName, StringComparison.OrdinalIgnoreCase))
+            .Select(n => n.Id)
+            .Distinct()
+            .ToList();
+    }
+
+    /// <summary>
     /// Rewrites chart-name-style inputs that use a navaid identifier into the navaid's
     /// station name, so fuzzy/substring matching can find the corresponding chart.
     /// Mirrors the CLI's <c>nasr.py:resolve_navaid_alias</c>.
