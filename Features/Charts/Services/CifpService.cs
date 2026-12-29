@@ -45,12 +45,22 @@ public partial class CifpService(
         ['S'] = "VOR", ['T'] = "TACAN", ['U'] = "SDF", ['V'] = "VOR", ['X'] = "LDA",
     };
 
+    // Circling approaches have no runway and spell their type out: "LDA-C", "VDM-A".
+    private static readonly Dictionary<string, string> CirclingTypeNames = new()
+    {
+        ["GPS"] = "GPS", ["LBC"] = "LOC BC", ["LDA"] = "LDA", ["LOC"] = "LOC", ["NDB"] = "NDB",
+        ["RNV"] = "RNAV (GPS)", ["VDM"] = "VOR/DME", ["VOR"] = "VOR",
+    };
+
     /// <summary>Readable type and runway of a CIFP approach id, e.g. <c>I17RZ</c> → <c>ILS RWY 17R</c>.</summary>
     public static string DescribeApproach(string approachId)
     {
-        var name = approachId.StartsWith("VOR", StringComparison.Ordinal)
-            ? "VOR"
-            : ApproachTypeNames.GetValueOrDefault(approachId[0], "Approach");
+        if (approachId.Length >= 3 && CirclingTypeNames.TryGetValue(approachId[..3], out var circlingName))
+        {
+            return circlingName;
+        }
+
+        var name = ApproachTypeNames.GetValueOrDefault(approachId[0], "Approach");
         var runway = ParseRunwayFromApproachId(approachId);
         return runway is null ? name : $"{name} RWY {runway}";
     }
@@ -788,6 +798,11 @@ public partial class CifpService(
         return int.TryParse(field, out var feet) && feet > 0 ? feet : null;
     }
 
+    /// <summary>
+    /// Formats the first altitude of a leg. H, J and V also mean "at or above": they mark
+    /// the final approach fix, the glide slope intercept and a step-down fix, and carry the
+    /// glide path's own altitude in the second field.
+    /// </summary>
     private static string FormatAltitude(char description, int? altitude1, int? altitude2)
     {
         if (altitude1 is null) return "";
@@ -795,7 +810,7 @@ public partial class CifpService(
         var first = AltitudeText(altitude1.Value);
         return description switch
         {
-            '+' or 'H' => $"{first}A",
+            '+' or 'H' or 'J' or 'V' => $"{first}A",
             '-' => $"{first}B",
             'B' when altitude2.HasValue => $"{first}-{AltitudeText(altitude2.Value)}",
             'G' => $"{first}(GS)",
