@@ -32,6 +32,13 @@ public static class GeoMath
         return (double.RadiansToDegrees(Math.Atan2(x, y)) + 360) % 360;
     }
 
+    /// <summary>Smallest angle between two bearings, in [0, 180].</summary>
+    public static double AngleBetween(double bearing1, double bearing2)
+    {
+        var difference = Math.Abs(bearing1 - bearing2) % 360;
+        return difference > 180 ? 360 - difference : difference;
+    }
+
     public static string CompassPoint(double bearing) =>
         CompassPoints[(int)Math.Round(bearing / 22.5) % CompassPoints.Length];
 }

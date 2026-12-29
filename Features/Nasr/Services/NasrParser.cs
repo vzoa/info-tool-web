@@ -91,8 +91,9 @@ public static partial class NasrParser
     /// <summary>
     /// Parses AWY.txt fixed-width records for airway MEA/MOCA restrictions.
     /// NASR AWY1 records carry the altitude data, keyed by the sequence of the
-    /// fix that starts the segment (CIFP files its MEAs the same way): MEA at 74-79, MEA opposite direction at
-    /// 85-90, MOCA at 101-106. All values are feet.
+    /// fix that starts the segment (CIFP files its MEAs the same way): MEA at 74 and
+    /// GNSS MEA at 217, each followed by its direction, the opposite MEA and that
+    /// one's direction; MOCA at 101-106; airway gap flag at 106. All values are feet.
     /// </summary>
     public static List<AirwayRestriction> ParseAirwayRestrictions(string text)
     {
@@ -112,12 +113,12 @@ public static partial class NasrParser
             var seqStr = SafeSubstring(line, 10, 5).Trim();
             if (!int.TryParse(seqStr, out var sequence)) continue;
 
-            var mea = ParseAltitudeFeet(line, 74);
-            var meaOpposite = ParseAltitudeFeet(line, 85);
-            var moca = ParseAltitudeFeet(line, 101);
-            if (mea is null && meaOpposite is null && moca is null) continue;
-
-            restrictions.Add(new AirwayRestriction(airwayId, sequence, mea, meaOpposite, moca));
+            restrictions.Add(new AirwayRestriction(
+                airwayId, sequence,
+                ParseDirectionalMea(line, 74),
+                ParseDirectionalMea(line, 217),
+                ParseAltitudeFeet(line, 101),
+                IsGap: line[106] == 'X'));
         }
 
         return restrictions;
@@ -132,6 +133,17 @@ public static partial class NasrParser
     /// </summary>
     private static string ParseAirwayKey(string line) =>
         SafeSubstring(line, 4, 5).Trim() + SafeSubstring(line, 9, 1).Trim();
+
+    /// <summary>Reads an MEA (5), its direction (6, "NE BND"), the opposite MEA (5) and its direction (6).</summary>
+    private static DirectionalMea? ParseDirectionalMea(string line, int start) =>
+        ParseAltitudeFeet(line, start) is { } feet
+            ? new DirectionalMea(
+                feet, ParseDirection(line, start + 5),
+                ParseAltitudeFeet(line, start + 11), ParseDirection(line, start + 16))
+            : null;
+
+    private static string ParseDirection(string line, int start) =>
+        SafeSubstring(line, start, 6).Replace("BND", "").Trim();
 
     private static int? ParseAltitudeFeet(string line, int start)
     {
