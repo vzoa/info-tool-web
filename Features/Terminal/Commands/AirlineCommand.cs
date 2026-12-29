@@ -37,6 +37,8 @@ public class AirlineCommand(AirlineRepository airlineRepository) : ITerminalComm
                 .Where(a =>
                     (a.Callsign?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
                     a.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(a => query.Equals(a.Callsign, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(a => a.Callsign?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
                 .ToList();
         }
 
@@ -57,7 +59,7 @@ public class AirlineCommand(AirlineRepository airlineRepository) : ITerminalComm
         foreach (var airline in results)
         {
             sb.AppendLine(TextFormatter.FormatTableRow(
-                [airline.IcaoId ?? "", airline.Callsign ?? "", airline.Name ?? "", airline.Country ?? ""],
+                [airline.IcaoId ?? "", airline.Callsign ?? "", TextFormatter.Truncate(airline.Name, 35), airline.Country ?? ""],
                 widths));
         }
 

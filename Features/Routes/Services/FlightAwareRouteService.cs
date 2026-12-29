@@ -36,6 +36,10 @@ public partial class FlightAwareRouteService(IHttpClientFactory httpClientFactor
 
             // Initial parsing to select main tables and rows
             var tables = document.QuerySelectorAll("table.prettyTable.fullWidth");
+            if (tables.Length < 2)
+            {
+                return returnRoute; // The page has no tables when it knows no flights for the pair
+            }
             var summaryTable = tables[0];
             var flightsTable = tables[1];
             var summaryRows = summaryTable?.QuerySelectorAll("tr");

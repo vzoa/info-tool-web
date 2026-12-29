@@ -17,13 +17,15 @@ public class ProcedureCommand(
     public string Name => "sop";
     public string[] Aliases => ["proc"];
     public string Summary => "Search and open procedures/documents";
-    public string Usage => "sop                          — List all document categories\n" +
+    public string Usage => "sop                          — List all documents\n" +
                            "    sop <query>                  — Search documents by name\n" +
                            "    sop OAK                      — Open Oakland ATCT SOP\n" +
                            "    sop OAK 2-2                  — Open OAK SOP at section 2-2\n" +
                            "    sop SJC \"IFR Departures\"     — Open SJC SOP at section\n" +
                            "    sop SJC \"IFR Departures\" SJCE — Find SJCE in section\n" +
-                           "    sop --list                   — List all document categories";
+                           "    sop NCT licke sfoe exit      — Jump to a sector's exit (or entry) routes table\n" +
+                           "    OAK sop 2-2                  — Same as sop OAK 2-2\n" +
+                           "    sop --list                   — List all documents";
 
     public Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
@@ -50,15 +52,16 @@ public class ProcedureCommand(
         }
 
         var sb = new StringBuilder();
-        var widths = new[] { 30, 10 };
-        sb.Append(TextFormatter.FormatTableHeader("Document Categories", ["Category", "Count"], widths));
-
         foreach (var cat in categories)
         {
-            sb.AppendLine(TextFormatter.FormatTableRow([cat.Name, cat.Documents.Count.ToString()], widths));
+            sb.AppendLine(TextFormatter.Colorize($"  {cat.Name}", AnsiColor.Orange));
+            foreach (var doc in cat.Documents)
+            {
+                sb.AppendLine($"    {doc.Name}");
+            }
+            sb.AppendLine();
         }
 
-        sb.AppendLine();
         sb.AppendLine($"  Type {TextFormatter.Colorize("sop <search>", AnsiColor.Cyan)} to search documents.");
 
         return CommandResult.FromText(sb.ToString());
@@ -108,11 +111,17 @@ public class ProcedureCommand(
         var sb = new StringBuilder();
         var url = doc.Url;
         int? pageNum = null;
+        var note = "";
 
         if (query is { SectionTerm: not null, SearchTerm: not null })
         {
             pageNum = sectionFinder.FindTextInSection(
                 doc.Url, query.SectionTerm, query.SearchTerm);
+            if (pageNum is null)
+            {
+                pageNum = sectionFinder.FindSectionPage(doc.Url, query.SectionTerm);
+                note = $" ('{query.SearchTerm}' not found in section)";
+            }
         }
         else if (query.SectionTerm is not null)
         {
@@ -132,7 +141,7 @@ public class ProcedureCommand(
 
         if (query.SectionTerm is not null && pageNum is not null)
         {
-            sb.Append($" — page {TextFormatter.Colorize(pageNum.Value.ToString(), AnsiColor.Cyan)}");
+            sb.Append($" — page {TextFormatter.Colorize(pageNum.Value.ToString(), AnsiColor.Cyan)}{note}");
         }
         else if (query.SectionTerm is not null)
         {

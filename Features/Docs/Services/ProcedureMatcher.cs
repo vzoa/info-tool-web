@@ -118,7 +118,7 @@ public partial class ProcedureMatcher(ProcedureSearchConfig config)
         return (bestMatch.Document, matches);
     }
 
-    private double CalculateSimilarity(string query, string target)
+    public double CalculateSimilarity(string query, string target)
     {
         query = ExpandAirportAliases(query);
         target = target.ToUpperInvariant();

@@ -12,7 +12,9 @@ public class PositionCommand(CachedVnasDataService vnasDataService) : ITerminalC
     public string Summary => "Search ATC positions by name, callsign, or radio name";
     public string Usage => "position <query>\n" +
                            "    position NorCal  — Search positions matching 'NorCal'\n" +
-                           "    position TWR     — Search tower positions";
+                           "    position TWR     — Search tower positions\n" +
+                           "    position 2B      — Search by STARS TCP\n" +
+                           "    position 125.35  — Search by frequency";
 
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
@@ -24,10 +26,14 @@ public class PositionCommand(CachedVnasDataService vnasDataService) : ITerminalC
         var query = string.Join(" ", args.Positional);
         var facilities = await vnasDataService.GetArtccFacilities("ZOA");
 
+        var tcps = facilities
+            .SelectMany(f => f.Facility.StarsConfiguration?.Tcps ?? [])
+            .DistinctBy(t => t.Id)
+            .ToDictionary(t => t.Id, t => $"{t.Subset}{t.SectorId}");
+
         var positions = facilities
-            .SelectMany(f => f.Facility.Positions?.Select(p =>
-                new PositionExtended(p, f.Facility.StarsConfiguration?.Tcps?
-                    .FirstOrDefault(t => t.Id == p.StarsConfiguration?.TcpId)?.Id)) ?? [])
+            .SelectMany(f => f.Facility.Positions ?? [])
+            .Select(p => new PositionExtended(p, tcps.GetValueOrDefault(p.StarsConfiguration?.TcpId ?? "")))
             .Where(p =>
                 p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 p.Callsign.Contains(query, StringComparison.OrdinalIgnoreCase) ||
@@ -43,7 +49,7 @@ public class PositionCommand(CachedVnasDataService vnasDataService) : ITerminalC
         }
 
         var sb = new StringBuilder();
-        var widths = new[] { 24, 10, 16, 16, 12 };
+        var widths = new[] { 26, 6, 16, 20, 10 };
         sb.Append(TextFormatter.FormatTableHeader($"Positions — '{query}'",
             ["Name", "TCP", "Callsign", "Radio Name", "Frequency"], widths));
 
@@ -51,7 +57,8 @@ public class PositionCommand(CachedVnasDataService vnasDataService) : ITerminalC
         {
             var freq = pos.Frequency > 0 ? FormatFrequency(pos.Frequency) : "-";
             sb.AppendLine(TextFormatter.FormatTableRow(
-                [TextFormatter.Truncate(pos.Name, 22), pos.Tcp, pos.Callsign, pos.RadioName, freq],
+                [TextFormatter.Truncate(pos.Name, 25), pos.Tcp, TextFormatter.Truncate(pos.Callsign, 15),
+                 TextFormatter.Truncate(pos.RadioName, 19), freq],
                 widths));
         }
 
