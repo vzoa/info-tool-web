@@ -1,103 +1,91 @@
+using System.Globalization;
 using System.Text;
-using ZoaReference.Features.Nasr.Services;
+using ZoaReference.Common;
 using ZoaReference.Features.Terminal.Services;
 
 namespace ZoaReference.Features.Terminal.Commands;
 
-public class DescentCommand(NasrDataService nasrDataService) : ITerminalCommand
+public class DescentCommand(PointResolver pointResolver) : ITerminalCommand
 {
+    private const double FeetPerNm = 318.0;
+    private const string UsageLine = "Usage: descent <altitude> <altitude|distance>, or descent <from> <to>";
+
     public string Name => "descent";
     public string[] Aliases => ["desc", "des"];
-    public string Summary => "Calculate descent planning (318 ft/nm glideslope)";
-    public string Usage => "descent <from_alt> <to_alt_or_distance>\n" +
-                           "    descent 350 100     — Distance needed from FL350 to FL100\n" +
-                           "    descent 350 25      — Altitude after 25nm of descent from FL350\n" +
-                           "    descent SJC MOD     — Fix-to-fix distance using NASR data\n" +
-                           "    Values >= 100 are treated as altitudes (in hundreds of feet)\n" +
-                           "    Values < 100 are treated as distance (in nm)";
-
-    private const double FeetPerNm = 318.0;
-    private const double EarthRadiusNm = 3440.065;
+    public string Summary => "Plan a descent on a 3° glideslope (318 ft/nm)";
+    public string Usage => "descent <altitude> <altitude|distance>\n" +
+                           "    descent 100 020     — Distance needed from 10,000 ft to 2,000 ft\n" +
+                           "    descent 100 12.5    — Altitude after 12.5 nm from 10,000 ft\n" +
+                           "    descent TUDOR KSMF  — Descent available between two fixes, navaids or airports\n" +
+                           "    Altitudes are in hundreds of feet. For the second value, 3 digits is an\n" +
+                           "    altitude; 1-2 digits or a decimal is a distance in nm.";
 
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
         if (args.Positional.Length < 2)
         {
-            return CommandResult.FromError("Usage: descent <from_alt> <to_alt_or_distance>");
+            return CommandResult.FromError(UsageLine);
         }
 
-        // Check for fix-to-fix mode (both args are non-numeric)
-        var isFirstNumeric = double.TryParse(args.Positional[0], out var fromValue);
-        var isSecondNumeric = double.TryParse(args.Positional[1], out var toValue);
-
-        if (!isFirstNumeric && !isSecondNumeric)
+        var (first, second) = (args.Positional[0], args.Positional[1]);
+        if (first.All(char.IsLetter) && second.All(char.IsLetter))
         {
-            return await FixToFixDescent(args.Positional[0], args.Positional[1]);
+            return await DescentBetween(first, second);
         }
 
-        if (!isFirstNumeric)
+        if (!TryParseAltitude(first, out var fromAltitude))
         {
-            return CommandResult.FromError($"Invalid altitude: '{args.Positional[0]}'");
+            return CommandResult.FromError($"Invalid altitude: '{first}'. {UsageLine}");
         }
 
-        if (!isSecondNumeric)
+        if (second.Contains('.') || second.Length <= 2)
         {
-            return CommandResult.FromError($"Invalid value: '{args.Positional[1]}'");
+            return double.TryParse(second, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var distance)
+                ? FormatAltitudeResult(fromAltitude, distance, fromAltitude - distance * FeetPerNm)
+                : CommandResult.FromError($"Invalid distance: '{second}'. {UsageLine}");
         }
 
-        // Convert flight level shorthand to feet (e.g., 350 → 35000)
-        var fromAltFeet = fromValue >= 100 ? fromValue * 100 : fromValue;
+        if (!TryParseAltitude(second, out var toAltitude))
+        {
+            return CommandResult.FromError($"Invalid altitude: '{second}'. {UsageLine}");
+        }
 
-        if (toValue >= 100)
-        {
-            // Both are altitudes — calculate distance needed
-            var toAltFeet = toValue * 100;
-            var altDiff = fromAltFeet - toAltFeet;
-            if (altDiff <= 0)
-            {
-                return CommandResult.FromError("Start altitude must be higher than target altitude.");
-            }
-            var distanceNm = altDiff / FeetPerNm;
-            return FormatDistanceResult(fromAltFeet, toAltFeet, distanceNm);
-        }
-        else
-        {
-            // Second value is distance — calculate altitude after descent
-            var distanceNm = toValue;
-            var altLost = distanceNm * FeetPerNm;
-            var resultAlt = fromAltFeet - altLost;
-            return FormatAltitudeResult(fromAltFeet, distanceNm, resultAlt);
-        }
+        return toAltitude >= fromAltitude
+            ? CommandResult.FromError("Start altitude must be higher than target altitude.")
+            : FormatDistanceResult(fromAltitude, toAltitude, (fromAltitude - toAltitude) / FeetPerNm);
     }
 
-    private async Task<CommandResult> FixToFixDescent(string fix1Name, string fix2Name)
+    /// <summary>Altitudes are always hundreds of feet: "100" is 10,000 ft and "020" is 2,000 ft.</summary>
+    private static bool TryParseAltitude(string text, out double feet)
     {
-        var fix1 = fix1Name.ToUpperInvariant();
-        var fix2 = fix2Name.ToUpperInvariant();
+        var parsed = int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var hundreds);
+        feet = hundreds * 100;
+        return parsed;
+    }
 
-        var coords1 = await nasrDataService.GetWaypointCoordinates(fix1);
-        var coords2 = await nasrDataService.GetWaypointCoordinates(fix2);
-
-        if (coords1 is null)
+    private async Task<CommandResult> DescentBetween(string fromIdent, string toIdent)
+    {
+        var from = await pointResolver.Resolve(fromIdent);
+        if (from is null)
         {
-            return CommandResult.FromError($"Fix '{fix1}' not found in NASR data");
-        }
-        if (coords2 is null)
-        {
-            return CommandResult.FromError($"Fix '{fix2}' not found in NASR data");
+            return CommandResult.FromError($"No fix, navaid or airport found for '{fromIdent.ToUpperInvariant()}'");
         }
 
-        var distance = HaversineDistanceNm(coords1.Value.Lat, coords1.Value.Lon,
-            coords2.Value.Lat, coords2.Value.Lon);
-        var altitudeLost = distance * FeetPerNm;
+        var to = await pointResolver.Resolve(toIdent);
+        if (to is null)
+        {
+            return CommandResult.FromError($"No fix, navaid or airport found for '{toIdent.ToUpperInvariant()}'");
+        }
+
+        var distance = GeoMath.DistanceNm(from.Latitude, from.Longitude, to.Latitude, to.Longitude);
 
         var sb = new StringBuilder();
         sb.AppendLine(TextFormatter.Colorize("  Fix-to-Fix Descent", AnsiColor.Orange));
         sb.AppendLine();
-        sb.AppendLine($"  From:       {TextFormatter.Colorize(fix1, AnsiColor.White)} ({coords1.Value.Lat:F4}, {coords1.Value.Lon:F4})");
-        sb.AppendLine($"  To:         {TextFormatter.Colorize(fix2, AnsiColor.White)} ({coords2.Value.Lat:F4}, {coords2.Value.Lon:F4})");
+        sb.AppendLine($"  From:       {TextFormatter.Colorize(from.Ident, AnsiColor.White)} ({from.Type})");
+        sb.AppendLine($"  To:         {TextFormatter.Colorize(to.Ident, AnsiColor.White)} ({to.Type})");
         sb.AppendLine($"  Distance:   {TextFormatter.Colorize($"{distance:F1} nm", AnsiColor.Green)}");
-        sb.AppendLine($"  Alt Lost:   {TextFormatter.Colorize($"{altitudeLost:N0} ft", AnsiColor.Green)} at 318 ft/nm");
+        sb.AppendLine($"  Available:  {TextFormatter.Colorize($"{Math.Floor(distance * FeetPerNm):N0} ft", AnsiColor.Green)} at 318 ft/nm");
         return CommandResult.FromText(sb.ToString());
     }
 
@@ -119,7 +107,7 @@ public class DescentCommand(NasrDataService nasrDataService) : ITerminalCommand
         sb.AppendLine(TextFormatter.Colorize("  Descent Calculation", AnsiColor.Orange));
         sb.AppendLine();
         sb.AppendLine($"  From:       {TextFormatter.Colorize(FormatAltitude(fromAlt), AnsiColor.White)}");
-        sb.AppendLine($"  After:      {TextFormatter.Colorize($"{distance:F0} nm", AnsiColor.White)}");
+        sb.AppendLine($"  After:      {TextFormatter.Colorize($"{distance:F1} nm", AnsiColor.White)}");
         sb.AppendLine($"  Altitude:   {TextFormatter.Colorize(FormatAltitude(resultAlt), AnsiColor.Green)}");
         sb.AppendLine($"  Rate:       318 ft/nm (3° glideslope)");
         return CommandResult.FromText(sb.ToString());
@@ -133,19 +121,6 @@ public class DescentCommand(NasrDataService nasrDataService) : ITerminalCommand
         }
         return $"{feet:N0} ft";
     }
-
-    private static double HaversineDistanceNm(double lat1, double lon1, double lat2, double lon2)
-    {
-        var dLat = DegreesToRadians(lat2 - lat1);
-        var dLon = DegreesToRadians(lon2 - lon1);
-        var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2) +
-                Math.Cos(DegreesToRadians(lat1)) * Math.Cos(DegreesToRadians(lat2)) *
-                Math.Sin(dLon / 2) * Math.Sin(dLon / 2);
-        var c = 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
-        return EarthRadiusNm * c;
-    }
-
-    private static double DegreesToRadians(double degrees) => degrees * Math.PI / 180.0;
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex) => [];
 }

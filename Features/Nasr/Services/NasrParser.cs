@@ -89,7 +89,7 @@ public static partial class NasrParser
     /// <summary>
     /// Parses AWY.txt fixed-width records for airway MEA/MOCA restrictions.
     /// NASR AWY1 records carry the altitude data, keyed by the sequence of the
-    /// fix that ends the segment: MEA at 74-79, MEA opposite direction at
+    /// fix that starts the segment (CIFP files its MEAs the same way): MEA at 74-79, MEA opposite direction at
     /// 85-90, MOCA at 101-106. All values are feet.
     /// </summary>
     public static List<AirwayRestriction> ParseAirwayRestrictions(string text)

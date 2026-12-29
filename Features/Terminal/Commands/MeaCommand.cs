@@ -10,37 +10,40 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
 {
     private sealed record MeaSegment(string Airway, string FromFix, string ToFix, int MeaFt, int? MocaFt);
 
-    private sealed record RouteLeg(string Airway, string EntryFix, string ExitFix);
+    // A missing entry or exit fix means the whole airway.
+    private sealed record RouteLeg(string Airway, string? EntryFix, string? ExitFix);
 
     public string Name => "mea";
     public string[] Aliases => [];
     public string Summary => "Show MEA/MOCA for an airway route or between two fixes";
     public string Usage => "mea <route...> [-a altitude]\n" +
-                           "    mea SAC V25 SWR               — Show MEA for V25 segment SAC → SWR\n" +
-                           "    mea KSFO V25 SAC J80 KRNO     — Multi-airway route\n" +
-                           "    mea SAC V25 SWR -a 70         — Check if 7,000 ft clears the MEA\n" +
+                           "    mea SAC V6 SWR                — MEA on V6 between SAC and SWR\n" +
+                           "    mea SAC.V6.SWR                — Same, dots work too\n" +
+                           "    mea V25                       — Every MEA along V25\n" +
+                           "    mea OAK V494 SAC V6 SWR       — Route with several airways\n" +
+                           "    mea SAC V6 SWR -a 070         — Check 7,000 ft, listing only the segments above it\n" +
                            "    mea SJC MOD                   — Fallback: common airways between two fixes";
 
     public IReadOnlySet<string> ValueOptions { get; } = new HashSet<string> { "a", "altitude" };
 
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
-        if (args.Positional.Length < 2)
+        if (args.Positional.Length < 1)
         {
             return CommandResult.FromError("Usage: mea <route...> [-a altitude]");
         }
 
         // Accept -a, --a, or --altitude for the alert altitude in hundreds of feet.
-        int? alertAltitude = null;
-        foreach (var key in new[] { "a", "altitude" })
+        int? alertAltFt = null;
+        if (args.HasFlag("a", "altitude"))
         {
-            if (args.Flags.TryGetValue(key, out var altStr) && altStr is not null && int.TryParse(altStr, out var alt))
+            var altitudeText = args.OptionValue("a", "altitude");
+            if (!int.TryParse(altitudeText, out var hundreds))
             {
-                alertAltitude = alt;
-                break;
+                return CommandResult.FromError($"Invalid altitude: '{altitudeText}'. Use hundreds of feet, e.g. -a 070 for 7,000 ft");
             }
+            alertAltFt = hundreds * 100;
         }
-        var alertAltFt = alertAltitude.HasValue ? alertAltitude.Value * 100 : (int?)null;
 
         // Dot-separators are common in filed routes ("SAC.V25.SWR"); normalize
         // them to spaces so the user can paste a filed route verbatim.
@@ -72,25 +75,29 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
     private async Task<CommandResult> RunRouteMode(string[] tokens, int? alertAltFt)
     {
         var legs = ParseRoute(tokens);
-        if (legs.Count == 0)
-        {
-            return CommandResult.FromError(
-                "Could not parse any airway segments from the route.\n" +
-                "Each airway needs a fix before and after it, e.g. `SAC V25 SWR`.");
-        }
-
         var allSegments = new List<MeaSegment>();
         var unresolvedLegs = new List<string>();
+        var notes = new List<string>();
 
         foreach (var leg in legs)
         {
             var segs = await CollectSegmentsForLeg(leg);
             if (segs.Count == 0)
             {
-                unresolvedLegs.Add($"{leg.EntryFix} {leg.Airway} {leg.ExitFix}");
+                unresolvedLegs.Add($"{leg.EntryFix} {leg.Airway} {leg.ExitFix}".Trim());
                 continue;
             }
             allSegments.AddRange(segs);
+
+            var airwayFixes = await nasrDataService.GetAirwayFixes(leg.Airway);
+            notes.AddRange(new[] { leg.EntryFix, leg.ExitFix }
+                .Where(fix => fix is not null && airwayFixes.All(f => f.FixId != fix))
+                .Select(fix => $"{fix} is not on {leg.Airway}, so all of {leg.Airway} is counted"));
+        }
+
+        if (unresolvedLegs.Count > 0)
+        {
+            notes.Add("No MEA/MOCA data for: " + string.Join(", ", unresolvedLegs));
         }
 
         if (allSegments.Count == 0)
@@ -102,25 +109,18 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         }
 
         var routeLabel = string.Join(" ", tokens);
-        return RenderSegments(routeLabel, allSegments, alertAltFt, unresolvedLegs);
+        return RenderSegments(routeLabel, allSegments, alertAltFt, notes);
     }
 
     private async Task<CommandResult> RunFixPairMode(string fix1, string fix2, int? alertAltFt)
     {
-        var fix1Coords = await nasrDataService.GetWaypointCoordinates(fix1);
-        var fix2Coords = await nasrDataService.GetWaypointCoordinates(fix2);
-
-        if (fix1Coords is null)
-        {
-            return CommandResult.FromError($"Fix '{fix1}' not found in NASR data");
-        }
-        if (fix2Coords is null)
-        {
-            return CommandResult.FromError($"Fix '{fix2}' not found in NASR data");
-        }
-
         var fix1Airways = await nasrDataService.FindAirwaysContainingFix(fix1);
         var fix2Airways = await nasrDataService.FindAirwaysContainingFix(fix2);
+        if (fix1Airways.Count == 0 || fix2Airways.Count == 0)
+        {
+            return CommandResult.FromError($"No airway passes through '{(fix1Airways.Count == 0 ? fix1 : fix2)}'");
+        }
+
         var fix2Set = new HashSet<string>(fix2Airways, StringComparer.OrdinalIgnoreCase);
         var commonAirways = fix1Airways.Where(a => fix2Set.Contains(a)).ToList();
 
@@ -143,12 +143,13 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
             return CommandResult.FromError($"No MEA/MOCA data found between {fix1} and {fix2}");
         }
 
-        return RenderSegments($"{fix1} → {fix2}", allSegments, alertAltFt, unresolvedLegs: []);
+        return RenderSegments($"{fix1} → {fix2}", allSegments, alertAltFt, notes: []);
     }
 
     /// <summary>
     /// Walks a route token stream and produces one <see cref="RouteLeg"/> per
-    /// airway token, scanning backward/forward for the nearest fix-like token.
+    /// airway token, scanning backward/forward for the nearest fix-like token;
+    /// an airway with none on one side covers its whole length.
     /// Mirrors the scan logic in <c>mea.py:get_mea_for_route</c>.
     /// </summary>
     private static List<RouteLeg> ParseRoute(string[] tokens)
@@ -183,10 +184,7 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
                 }
             }
 
-            if (entryFix is not null && exitFix is not null)
-            {
-                legs.Add(new RouteLeg(airway, entryFix, exitFix));
-            }
+            legs.Add(new RouteLeg(airway, entryFix, exitFix));
         }
         return legs;
     }
@@ -227,21 +225,20 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         {
             if (r.Mea is null) continue;
 
-            // A restriction at sequence N covers the segment ending at the fix
-            // with sequence N. When both route endpoints resolved, keep only
-            // segments inside the traversed range (excluding the segment that
-            // ends at the entry fix itself).
+            // A restriction at sequence N covers the segment from that fix to the
+            // next one. When both route endpoints resolved, keep only segments
+            // inside the traversed range.
             if (entrySeq is not null && exitSeq is not null)
             {
                 var minSeq = Math.Min(entrySeq.Value, exitSeq.Value);
                 var maxSeq = Math.Max(entrySeq.Value, exitSeq.Value);
-                if (r.Sequence <= minSeq || r.Sequence > maxSeq) continue;
+                if (r.Sequence < minSeq || r.Sequence >= maxSeq) continue;
             }
 
-            var endIdx = orderedFixes.FindIndex(f => f.Sequence == r.Sequence);
-            if (endIdx < 0) continue;
-            var toFix = orderedFixes[endIdx].FixId;
-            var fromFix = endIdx > 0 ? orderedFixes[endIdx - 1].FixId : $"seq{r.Sequence - 10}";
+            var startIdx = orderedFixes.FindIndex(f => f.Sequence == r.Sequence);
+            if (startIdx < 0 || startIdx == orderedFixes.Count - 1) continue;
+            var fromFix = orderedFixes[startIdx].FixId;
+            var toFix = orderedFixes[startIdx + 1].FixId;
 
             segments.Add(new MeaSegment(
                 leg.Airway,
@@ -257,10 +254,13 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         string routeLabel,
         List<MeaSegment> allSegments,
         int? alertAltFt,
-        List<string> unresolvedLegs)
+        List<string> notes)
     {
-        allSegments.Sort((a, b) => b.MeaFt.CompareTo(a.MeaFt));
-        var maxMea = allSegments[0].MeaFt;
+        var maxMea = allSegments.Max(s => s.MeaFt);
+        var shownSegments = allSegments
+            .Where(s => alertAltFt is null || s.MeaFt > alertAltFt)
+            .OrderByDescending(s => s.MeaFt)
+            .ToList();
 
         var sb = new StringBuilder();
 
@@ -291,7 +291,7 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
         // returned by CollectSegmentsForLeg.
         var airwayOrder = new List<string>();
         var byAirway = new Dictionary<string, List<MeaSegment>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var seg in allSegments.OrderByDescending(s => s.MeaFt))
+        foreach (var seg in shownSegments)
         {
             if (!byAirway.TryGetValue(seg.Airway, out var list))
             {
@@ -300,6 +300,11 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
                 airwayOrder.Add(seg.Airway);
             }
             list.Add(seg);
+        }
+
+        if (shownSegments.Count == 0)
+        {
+            sb.AppendLine("  All segments meet the specified altitude.");
         }
 
         foreach (var airwayId in airwayOrder)
@@ -312,23 +317,19 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
             foreach (var seg in airwaySegs)
             {
                 var meaStr = $"{seg.MeaFt:N0}";
-                var mocaStr = seg.MocaFt.HasValue ? $"{seg.MocaFt.Value:N0}" : "-";
-
-                if (alertAltFt.HasValue && seg.MeaFt > alertAltFt.Value)
+                if (alertAltFt.HasValue)
                 {
                     meaStr = TextFormatter.Colorize(meaStr, AnsiColor.Red);
                 }
+                var mocaStr = seg.MocaFt.HasValue ? $"{seg.MocaFt.Value:N0}" : "-";
 
                 sb.AppendLine(TextFormatter.FormatTableRow([seg.FromFix, seg.ToFix, meaStr, mocaStr], widths));
             }
         }
 
-        if (unresolvedLegs.Count > 0)
+        foreach (var note in notes)
         {
-            sb.AppendLine();
-            sb.AppendLine(TextFormatter.Colorize(
-                "  No MEA/MOCA data for: " + string.Join(", ", unresolvedLegs),
-                AnsiColor.Gray));
+            sb.AppendLine(TextFormatter.Colorize($"  {note}", AnsiColor.Gray));
         }
 
         return CommandResult.FromText(sb.ToString());
