@@ -21,6 +21,8 @@ public class RouteCommand(
                            "    route SFO LAX -a      — Show all real-world routes\n" +
                            "    route SFO LAX -n 10   — Show top 10 real-world routes";
 
+    public IReadOnlySet<string> ValueOptions { get; } = new HashSet<string> { "n", "top" };
+
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
         if (args.Positional.Length < 2)
@@ -75,7 +77,7 @@ public class RouteCommand(
             {
                 var rnav = rule.IsRnavRequired ? "Yes" : "No";
                 sb.AppendLine(TextFormatter.FormatTableRow(
-                    [Truncate(rule.Route, 34), rnav, rule.Notes ?? ""], widths));
+                    [TextFormatter.Truncate(rule.Route, 34), rnav, rule.Notes ?? ""], widths));
             }
             sb.AppendLine();
         }
@@ -99,7 +101,7 @@ public class RouteCommand(
                 {
                     var alt = FormatAltRange(route.MinAltitude, route.MaxAltitude);
                     sb.AppendLine(TextFormatter.FormatTableRow(
-                        [route.RouteFrequency.ToString(), Truncate(route.Route, 44), alt],
+                        [route.RouteFrequency.ToString(), TextFormatter.Truncate(route.Route, 44), alt],
                         widths));
                 }
 
@@ -145,9 +147,6 @@ public class RouteCommand(
         if (min == max) return $"FL{min / 100}";
         return $"FL{min / 100}-{max / 100}";
     }
-
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex) => [];
 }

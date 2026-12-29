@@ -58,7 +58,7 @@ public class AircraftCommand(AircraftTypeRepository aircraftTypeRepository) : IT
         {
             var mfrModel = $"{ac.Manufacturer} {ac.Model}";
             sb.AppendLine(TextFormatter.FormatTableRow(
-                [ac.IcaoId, Truncate(mfrModel, 28), ac.FaaEngineNumberType, ac.FaaWeightClass,
+                [ac.IcaoId, TextFormatter.Truncate(mfrModel, 28), ac.FaaEngineNumberType, ac.FaaWeightClass,
                  ac.ConsolidatedWakeTurbulenceCategory, ac.SameRunwaySeparationCategory,
                  ac.LandAndHoldShortGroup],
                 widths));
@@ -66,9 +66,6 @@ public class AircraftCommand(AircraftTypeRepository aircraftTypeRepository) : IT
 
         return Task.FromResult(CommandResult.FromText(sb.ToString()));
     }
-
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex)
     {

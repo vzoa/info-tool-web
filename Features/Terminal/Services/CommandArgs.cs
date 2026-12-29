@@ -9,7 +9,16 @@ public record CommandArgs(
     private const int MaxInputLength = 500;
     private const int MaxTokenLength = 100;
 
-    public static CommandArgs Parse(string rawInput)
+    public static readonly IReadOnlySet<string> NoValueOptions = new HashSet<string>();
+
+    public bool HasFlag(params string[] names) => names.Any(Flags.ContainsKey);
+
+    public string? OptionValue(params string[] names) =>
+        names.Select(n => Flags.GetValueOrDefault(n)).FirstOrDefault(v => v is not null);
+
+    /// <param name="rawInput">The line as typed.</param>
+    /// <param name="valueOptionsFor">Returns the options of a command that take a value.</param>
+    public static CommandArgs Parse(string rawInput, Func<string, IReadOnlySet<string>> valueOptionsFor)
     {
         var trimmed = rawInput.Trim();
         if (string.IsNullOrEmpty(trimmed))
@@ -24,29 +33,17 @@ public record CommandArgs(
 
         var tokens = Tokenize(trimmed).Select(t => t.Length > MaxTokenLength ? t[..MaxTokenLength] : t).ToList();
         var commandName = tokens.Count > 0 ? tokens[0].ToLowerInvariant() : "";
+        var valueOptions = valueOptionsFor(commandName);
         var positional = new List<string>();
         var flags = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
 
         for (var i = 1; i < tokens.Count; i++)
         {
             var token = tokens[i];
-            if (token.StartsWith("--"))
+            if (token.StartsWith('-') && token.Length > 1 && !char.IsDigit(token[1]))
             {
-                var flagName = token[2..];
-                if (i + 1 < tokens.Count && !tokens[i + 1].StartsWith('-'))
-                {
-                    flags[flagName] = tokens[i + 1];
-                    i++;
-                }
-                else
-                {
-                    flags[flagName] = null;
-                }
-            }
-            else if (token.StartsWith('-') && token.Length > 1 && !char.IsDigit(token[1]))
-            {
-                var flagName = token[1..];
-                if (i + 1 < tokens.Count && !tokens[i + 1].StartsWith('-'))
+                var flagName = token.TrimStart('-');
+                if (valueOptions.Contains(flagName) && i + 1 < tokens.Count)
                 {
                     flags[flagName] = tokens[i + 1];
                     i++;

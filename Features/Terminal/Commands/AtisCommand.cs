@@ -75,7 +75,7 @@ public class AtisCommand(DigitalAtisRepository atisRepository) : ITerminalComman
         {
             var type = atis.Type == Atis.AtisType.Combined ? "COMB" : atis.Type.ToString()[..3].ToUpperInvariant();
             sb.AppendLine(TextFormatter.FormatTableRow(
-                [atis.IcaoId, type, atis.InfoLetter.ToString(), atis.Altimeter.ToString(), Truncate(atis.WeatherText, 42)],
+                [atis.IcaoId, type, atis.InfoLetter.ToString(), atis.Altimeter.ToString(), TextFormatter.Truncate(atis.WeatherText, 42)],
                 widths));
         }
 
@@ -88,12 +88,9 @@ public class AtisCommand(DigitalAtisRepository atisRepository) : ITerminalComman
 
         var type = atis.Type == Atis.AtisType.Combined ? "COMB" : atis.Type.ToString()[..3].ToUpperInvariant();
         sb.AppendLine(TextFormatter.FormatTableRow(
-            [type, atis.InfoLetter.ToString(), atis.Altimeter.ToString(), Truncate(atis.StatusText, 50)],
+            [type, atis.InfoLetter.ToString(), atis.Altimeter.ToString(), TextFormatter.Truncate(atis.StatusText, 50)],
             widths));
     }
-
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex)
     {

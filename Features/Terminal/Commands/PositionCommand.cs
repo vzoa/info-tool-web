@@ -51,7 +51,7 @@ public class PositionCommand(CachedVnasDataService vnasDataService) : ITerminalC
         {
             var freq = pos.Frequency > 0 ? FormatFrequency(pos.Frequency) : "-";
             sb.AppendLine(TextFormatter.FormatTableRow(
-                [Truncate(pos.Name, 22), pos.Tcp, pos.Callsign, pos.RadioName, freq],
+                [TextFormatter.Truncate(pos.Name, 22), pos.Tcp, pos.Callsign, pos.RadioName, freq],
                 widths));
         }
 
@@ -62,9 +62,6 @@ public class PositionCommand(CachedVnasDataService vnasDataService) : ITerminalC
     {
         return $"{freq / 1000000.0:F3}";
     }
-
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex) => [];
 }

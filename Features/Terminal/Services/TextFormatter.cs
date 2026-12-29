@@ -90,6 +90,31 @@ public static partial class TextFormatter
         return sb.ToString();
     }
 
+    public static string Truncate(string text, int maxLen) =>
+        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
+
+    /// <summary>Breaks text at spaces into indented lines that fit the table width.</summary>
+    public static string Wrap(string text, string indent = "  ", int width = 80)
+    {
+        var sb = new StringBuilder();
+        var line = new StringBuilder(indent);
+        foreach (var word in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (line.Length > indent.Length && line.Length + word.Length + 1 > width)
+            {
+                sb.AppendLine(line.ToString());
+                line.Clear().Append(indent);
+            }
+            if (line.Length > indent.Length)
+            {
+                line.Append(' ');
+            }
+            line.Append(word);
+        }
+        sb.AppendLine(line.ToString());
+        return sb.ToString();
+    }
+
     public static string FormatUrl(string url) =>
         $"{ColorCode(AnsiColor.Cyan)}\x1b[4m{url}\x1b[24m{Reset}";
 }

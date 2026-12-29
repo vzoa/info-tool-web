@@ -1,8 +1,9 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace ZoaReference.Features.Terminal.Services;
 
-public class CommandDispatcher
+public partial class CommandDispatcher
 {
     private readonly Dictionary<string, ITerminalCommand> _commands = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ITerminalCommand> _allCommands;
@@ -54,7 +55,13 @@ public class CommandDispatcher
         // Clear pending selections on any non-number input
         _pendingSelections.Clear();
 
-        var args = CommandArgs.Parse(trimmed);
+        var args = CommandArgs.Parse(trimmed, ValueOptionsFor);
+
+        // "OAK sop 2-2" → "sop OAK 2-2"
+        if (!_commands.ContainsKey(args.CommandName) && AirportSopRegex().Match(trimmed) is { Success: true } sop)
+        {
+            args = CommandArgs.Parse($"sop {sop.Groups[1].Value} {sop.Groups[2].Value}", ValueOptionsFor);
+        }
 
         if (!_commands.TryGetValue(args.CommandName, out var command))
         {
@@ -62,7 +69,7 @@ public class CommandDispatcher
             // e.g. "OAK CNDEL5" → "chart OAK CNDEL5"
             if (_commands.TryGetValue("chart", out var chartCommand))
             {
-                var rewritten = CommandArgs.Parse($"chart {trimmed}");
+                var rewritten = CommandArgs.Parse($"chart {trimmed}", ValueOptionsFor);
                 var chartResult = await ExecuteWithTimingAsync(() => chartCommand.ExecuteAsync(rewritten));
                 if (chartResult.PendingSelections is { Count: > 0 })
                 {
@@ -100,16 +107,26 @@ public class CommandDispatcher
 
         // Completing command arguments
         var cmdName = trimmed[..spaceIndex];
-        var argPart = trimmed[(spaceIndex + 1)..].TrimStart();
-        var argIndex = argPart.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        var words = trimmed[(spaceIndex + 1)..]
+            .Split(' ')
+            .Where(w => !w.StartsWith('-'))
+            .ToList();
+        var lastWord = words.LastOrDefault() ?? "";
+        var argIndex = words.SkipLast(1).Count(w => w.Length > 0) + 1;
 
         if (_commands.TryGetValue(cmdName, out var command))
         {
-            return command.GetCompletions(argPart, argIndex);
+            return command.GetCompletions(lastWord, argIndex);
         }
 
         return [];
     }
+
+    private IReadOnlySet<string> ValueOptionsFor(string commandName) =>
+        _commands.TryGetValue(commandName, out var command) ? command.ValueOptions : CommandArgs.NoValueOptions;
+
+    [GeneratedRegex(@"^(\S+)\s+(?:sop|proc)(?:\s+(.*))?$", RegexOptions.IgnoreCase)]
+    private static partial Regex AirportSopRegex();
 
     private async Task<CommandResult> ExecuteWithTimingAsync(Func<Task<CommandResult>> action)
     {

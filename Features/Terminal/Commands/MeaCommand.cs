@@ -21,6 +21,8 @@ public partial class MeaCommand(NasrDataService nasrDataService) : ITerminalComm
                            "    mea SAC V25 SWR -a 70         — Check if 7,000 ft clears the MEA\n" +
                            "    mea SJC MOD                   — Fallback: common airways between two fixes";
 
+    public IReadOnlySet<string> ValueOptions { get; } = new HashSet<string> { "a", "altitude" };
+
     public async Task<CommandResult> ExecuteAsync(CommandArgs args)
     {
         if (args.Positional.Length < 2)

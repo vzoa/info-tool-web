@@ -92,7 +92,7 @@ public class NavaidCommand(NasrDataService nasrDataService) : ITerminalCommand
         {
             var coords = $"{nav.Latitude:F4}, {nav.Longitude:F4}";
             sb.AppendLine(TextFormatter.FormatTableRow(
-                [nav.Id, Truncate(nav.Name, 22), nav.Type, nav.Frequency, coords],
+                [nav.Id, TextFormatter.Truncate(nav.Name, 22), nav.Type, nav.Frequency, coords],
                 widths));
         }
 
@@ -103,9 +103,6 @@ public class NavaidCommand(NasrDataService nasrDataService) : ITerminalCommand
 
         return sb.ToString();
     }
-
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 3)] + "...";
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex) => [];
 }
