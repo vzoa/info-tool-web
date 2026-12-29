@@ -36,4 +36,5 @@ Left out, since they concern a local program: `--browser`, `--no-cache`, `setbro
 - **CIFP altitude codes `H`, `J` and `V` mean "at or above"**, like `+`. They mark the final approach fix, the glide slope intercept and a step-down fix.
 - **NASR lists U.S. border crossings as airway points** with no coordinates. They end an MEA segment but are not fixes.
 - **CIFP marks where an airway stops** with `E` in column 41. The next fix in sequence can be hundreds of miles away.
+- **`approaches` gives the STAR's altitude at the connecting fix**, from the runway transition that serves the approach's runway. An altitude only the approach has does not count: both tools then say to assign a crossing altitude.
 - **The charts API calls arrivals `STR`.** `Chart.FromAviationApiDto` maps it to `STAR`.

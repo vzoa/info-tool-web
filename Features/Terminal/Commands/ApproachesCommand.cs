@@ -30,9 +30,10 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
 
         List<ApproachConnection> connections;
         string headerLabel;
+        var isStar = StarApproachConnectionService.IsStarName(query);
         var sb = new StringBuilder();
 
-        if (StarApproachConnectionService.IsStarName(query))
+        if (isStar)
         {
             var (star, starConnections) = await connectionService.FindConnectionsForStar(airportId, query);
             if (star is null)
@@ -75,16 +76,17 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
         {
             var suffix = runwayFilters.Count > 0 ? $" (runways: {string.Join(", ", runwayFilters)})" : "";
             var msg = $"No approach connections found for {headerLabel} at {airportId}{suffix}";
-            if (StarApproachConnectionService.IsStarName(query))
+            if (isStar)
                 msg += "\n(Vectors to final approach course may be required)";
             sb.AppendLine(TextFormatter.Colorize(msg, AnsiColor.Yellow));
             return CommandResult.FromText(sb.ToString());
         }
 
-        var widths = new[] { 36, 18, 10, 10 };
+        var widths = new[] { 34, 16, 8, 8, 18 };
+        string[] columns = ["Approach", "Fix", "Role", "Runway"];
         sb.Append(TextFormatter.FormatTableHeader(
             $"Approach Connections — {airportId} via {headerLabel}",
-            ["Approach", "Fix", "Role", "Runway"], widths));
+            isStar ? [.. columns, "STAR altitude"] : columns, widths));
 
         foreach (var conn in connections)
         {
@@ -99,7 +101,28 @@ public class ApproachesCommand(StarApproachConnectionService connectionService, 
             var fix = conn.FeederDestination is null
                 ? conn.ConnectingFix
                 : $"{conn.ConnectingFix} → {conn.FeederDestination}";
-            sb.AppendLine(TextFormatter.FormatTableRow([conn.ApproachChartName, fix, role, conn.Runway ?? "-"], widths));
+            string[] row = [conn.ApproachChartName, fix, role, conn.Runway ?? "-"];
+            if (conn.StarAltitude is not null)
+            {
+                row = [.. row, conn.StarAltitude.Length > 0
+                    ? conn.StarAltitude
+                    : TextFormatter.Colorize("None", AnsiColor.Orange)];
+            }
+            sb.AppendLine(TextFormatter.FormatTableRow(row, widths));
+        }
+
+        var unrestrictedFixes = connections
+            .Where(c => c.StarAltitude is "")
+            .Select(c => c.ConnectingFix)
+            .Distinct()
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        if (unrestrictedFixes.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine(TextFormatter.Colorize(
+                $"  No STAR altitude at {string.Join(", ", unrestrictedFixes)}: assign a crossing altitude",
+                AnsiColor.Orange));
         }
 
         return CommandResult.FromText(sb.ToString());
