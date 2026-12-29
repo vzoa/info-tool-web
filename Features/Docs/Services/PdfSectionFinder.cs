@@ -265,7 +265,7 @@ public partial class PdfSectionFinder(
             {
                 var text = document.GetPage(pageNum).Text;
                 if (next is not null && pageNum == endPage
-                    && text.IndexOf(next.Title, StringComparison.OrdinalIgnoreCase) is > 0 and var headingStart)
+                    && text.IndexOf(next.Title, StringComparison.OrdinalIgnoreCase) is >= 0 and var headingStart)
                 {
                     text = text[..headingStart];
                 }

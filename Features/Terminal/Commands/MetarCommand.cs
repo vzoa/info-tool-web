@@ -189,7 +189,7 @@ public class MetarCommand(IHttpClientFactory httpClientFactory) : ITerminalComma
 
         // An unknown station gets an empty 204 response, not an empty list.
         var body = await response.Content.ReadAsStringAsync();
-        return string.IsNullOrWhiteSpace(body) ? [] : JsonSerializer.Deserialize<List<MetarObservation>>(body) ?? [];
+        return string.IsNullOrWhiteSpace(body) ? [] : JsonSerializer.Deserialize<List<MetarObservation>>(body, JsonSerializerOptions.Web) ?? [];
     }
 
     public IEnumerable<string> GetCompletions(string partial, int argIndex) => [];
