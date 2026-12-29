@@ -85,10 +85,15 @@ public record CifpApproach(
         IafFixes.Union(IfFixes).Distinct().ToList();
 }
 
+/// <param name="StarAltitude">
+/// The STAR's altitude at the connecting fix, e.g. <c>at or above 4000</c>; empty when the
+/// STAR has none there, and null when the lookup named a fix and no STAR.
+/// </param>
 public record ApproachConnection(
     string ApproachChartName,
     string ConnectingFix,
     FixRole FixType,
     string? Runway,
-    string? FeederDestination
+    string? FeederDestination,
+    string? StarAltitude
 );

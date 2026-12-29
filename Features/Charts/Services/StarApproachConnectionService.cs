@@ -37,6 +37,9 @@ public partial class StarApproachConnectionService(
             .Where(c => c.ChartCode == "IAP" && !c.ChartName.Contains("CONT."))
             .ToList();
 
+        var star = await cifpService.GetProcedureDetail(airportId, starData.Identifier, ct)
+            ?? throw new InvalidOperationException($"CIFP lists {starData.Identifier} at {airportId} but has no legs for it");
+
         var approaches = await cifpService.GetApproachesForAirport(airportId, ct);
         var starWaypoints = new HashSet<string>(starData.Waypoints);
         var connections = new List<ApproachConnection>();
@@ -52,12 +55,14 @@ public partial class StarApproachConnectionService(
             var iafSet = new HashSet<string>(matchedApproach.IafFixes);
             var ifSet = new HashSet<string>(matchedApproach.IfFixes);
 
+            var runway = ExtractRunway(iapChart.ChartName);
+
             var iafConnections = starWaypoints.Intersect(iafSet).ToList();
             foreach (var fix in iafConnections)
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fix, FixRole.IAF,
-                    ExtractRunway(iapChart.ChartName), null));
+                    runway, null, StarAltitudeAt(star, fix, runway)));
             }
 
             var ifConnections = starWaypoints.Intersect(ifSet).Except(iafConnections).ToList();
@@ -65,7 +70,7 @@ public partial class StarApproachConnectionService(
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fix, FixRole.IF,
-                    ExtractRunway(iapChart.ChartName), null));
+                    runway, null, StarAltitudeAt(star, fix, runway)));
             }
 
             var feederFixes = new HashSet<string>(matchedApproach.FeederFixes);
@@ -79,7 +84,7 @@ public partial class StarApproachConnectionService(
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fix, FixRole.Feeder,
-                    ExtractRunway(iapChart.ChartName), matchedApproach.FeederPaths[fix]));
+                    runway, matchedApproach.FeederPaths[fix], StarAltitudeAt(star, fix, runway)));
             }
         }
 
@@ -117,19 +122,19 @@ public partial class StarApproachConnectionService(
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fixName, FixRole.IAF,
-                    ExtractRunway(iapChart.ChartName), null));
+                    ExtractRunway(iapChart.ChartName), null, null));
             }
             else if (matchedApproach.IfFixes.Contains(fixName))
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fixName, FixRole.IF,
-                    ExtractRunway(iapChart.ChartName), null));
+                    ExtractRunway(iapChart.ChartName), null, null));
             }
             else if (matchedApproach.FeederFixes.Contains(fixName))
             {
                 connections.Add(new ApproachConnection(
                     iapChart.ChartName, fixName, FixRole.Feeder,
-                    ExtractRunway(iapChart.ChartName), matchedApproach.FeederPaths[fixName]));
+                    ExtractRunway(iapChart.ChartName), matchedApproach.FeederPaths[fixName], null));
             }
         }
 
@@ -161,6 +166,49 @@ public partial class StarApproachConnectionService(
                 return false;
         }
     }
+
+    /// <summary>
+    /// The altitude a STAR has at a fix for an approach's runway, or empty when it has none.
+    /// Runway transitions that serve another runway count only when none with the fix serves
+    /// this one, and different altitudes among those are all given. Mirrors
+    /// <c>approaches.py:_star_altitude_at</c>.
+    /// </summary>
+    private static string StarAltitudeAt(CifpProcedureDetail star, string fix, string? runway)
+    {
+        var transitions = star.RunwayTransitions
+            .Where(t => t.Value.Any(l => l.FixId == fix))
+            .ToList();
+        var serving = transitions.Where(t => ServesRunway(t.Key, runway)).ToList();
+
+        var altitudes = star.CommonLegs
+            .Concat((serving.Count > 0 ? serving : transitions).SelectMany(t => t.Value))
+            .Where(l => l.FixId == fix && l.Altitude.Length > 0)
+            .Select(l => DescribeAltitude(l.Altitude))
+            .Distinct();
+        return string.Join(" or ", altitudes);
+    }
+
+    /// <summary>Whether a STAR's runway transition is for a runway: <c>RW12B</c> serves 12L and 12R.</summary>
+    private static bool ServesRunway(string transition, string? runway)
+    {
+        if (runway is null)
+        {
+            return false;
+        }
+
+        var transitionRunway = transition["RW".Length..];
+        return transitionRunway.EndsWith('B')
+            ? transitionRunway[..^1] == runway.TrimEnd('L', 'R', 'C')
+            : transitionRunway == runway;
+    }
+
+    /// <summary>Writes a leg's altitude in words: <c>4000A</c> → <c>at or above 4000</c>.</summary>
+    private static string DescribeAltitude(string altitude) => altitude[^1] switch
+    {
+        'A' => $"at or above {altitude[..^1]}",
+        'B' => $"at or below {altitude[..^1]}",
+        _ => altitude
+    };
 
     private static CifpApproach? MatchChartToApproach(
         string chartName, Dictionary<string, CifpApproach> approaches)
